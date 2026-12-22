@@ -59,6 +59,31 @@ public class MatterEditTests
     }
 
     [Fact]
+    public void AnchoringAnAreaFindsTheSameParticlesAsACompleteSearch()
+    {
+        var w = new MatterWorld(new MatterWorldSettings { Dimensions = 3, Spacing = 0.05f, Capacity = 40000 });
+        int body = w.AddBody(new BoxShape(1, 1, 1), MatterMaterials.ById("rubber"), new Vector3(0, 3, 0), Quaternion.Identity, new Vector3(3, 0, 0));
+        Assert.True(body >= 0);
+        for (int step = 0; step < 6; step++)
+        {
+            w.Advance(0.01f, 100000);
+            var c = w.GetBodyStats(body).CenterOfMass + new Vector3(0.1f * step, 0.07f, -0.05f);
+            foreach (float r in new[] { 0.01f, 0.06f, 0.2f, 0.6f })
+            {
+                w.SetAnchored(c, r, true);
+                for (int i = 0; i < w.Count; i++)
+                {
+                    float d = Vector3.Distance(new Vector3(w.X[i], w.Y[i], w.Z[i]), c);
+                    if (Math.Abs(d - r) < 1e-4f) continue;
+                    Assert.Equal(d < r, (w.State[i] & (byte)MatterState.Fixed) != 0);
+                }
+                w.SetAnchored(c, r, false);
+            }
+            w.SetVelocity(body, new Vector3(3, 0, 0));
+        }
+    }
+
+    [Fact]
     public void Paint_ChangesMaterialAndBooksTheMass()
     {
         using var w = World();

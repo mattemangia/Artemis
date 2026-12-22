@@ -233,8 +233,26 @@ namespace Artemis.Matter
         /// <summary>Anchors or releases the particles within a radius.</summary>
         public void SetAnchored(Vector3 center, float radius, bool anchored)
         {
-            for (int i = 0; i < _count; i++)
-                if (Within(i, center, radius)) Anchor(i, anchored);
+            if (!Finite(center) || !(radius >= 0)) return;
+            // Small areas go through the grid; the margin covers motion since the last grid update.
+            float margin = radius + _h;
+            int x0 = CellOf(center.X - margin), x1 = CellOf(center.X + margin);
+            int y0 = CellOf(center.Y - margin), y1 = CellOf(center.Y + margin);
+            int z0 = _dim == 3 ? CellOf(center.Z - margin) : 0, z1 = _dim == 3 ? CellOf(center.Z + margin) : 0;
+            if (radius > 8 * _h)
+            {
+                for (int i = 0; i < _count; i++)
+                    if (Within(i, center, radius)) Anchor(i, anchored);
+                return;
+            }
+            for (int z = z0; z <= z1; z++)
+                for (int y = y0; y <= y1; y++)
+                    for (int x = x0; x <= x1; x++)
+                    {
+                        long key = Key(x, y, z);
+                        for (int i = _head[Hash(x, y, z)]; i >= 0; i = _gridNext[i])
+                            if (_cell[i] == key && Within(i, center, radius)) Anchor(i, anchored);
+                    }
         }
 
         private void Anchor(int i, bool anchored)
