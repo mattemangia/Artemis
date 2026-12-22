@@ -26,26 +26,35 @@ namespace Artemis.Planetary
             return s;
         }
 
+        // North pole from its right ascension and declination (J2000, degrees) to the ecliptic frame.
+        private static Vector3D Pole(double rightAscension, double declination)
+        {
+            const double e = 23.4393 * Deg;
+            double x = Math.Cos(declination * Deg) * Math.Cos(rightAscension * Deg);
+            double y = Math.Cos(declination * Deg) * Math.Sin(rightAscension * Deg), z = Math.Sin(declination * Deg);
+            return new Vector3D(x, y * Math.Cos(e) + z * Math.Sin(e), z * Math.Cos(e) - y * Math.Sin(e)).Normalized;
+        }
+
         /// <summary>A planet of the solar system by English name (Mercury .. Neptune, Pluto, Ceres).</summary>
         public static CelestialBody Planet(string name)
         {
             CelestialBody b;
-            double tilt;
+            Vector3D pole;
             switch (name)
             {
-                case "Mercury": b = Body(name, "Mercurio", BodyKind.Rocky, 3.3011e23, 2439.7, 1407.6, 440, 0xFF9C9288, 0xFF6F665E); tilt = 0.03; b.Albedo = 0.09; b.Composition = new Composition(0.68, 0.32, 0, 0); b.CoreTemperature = 2000; break;
-                case "Venus": b = Body(name, "Venere", BodyKind.Rocky, 4.8675e24, 6051.8, -5832.5, 737, 0xFFE6C27A, 0xFFC79A55); tilt = 2.6; b.Albedo = 0.76; b.Greenhouse = 114; b.AtmosphereColor = 0x80F0D890; b.Composition = new Composition(0.31, 0.6899, 0, 0.0001); b.CoreTemperature = 5200; break;
-                case "Earth": b = Body(name, "Terra", BodyKind.Rocky, 5.9722e24, 6371, 23.9345, 288, 0xFF2F6FCB, 0xFF4C8A4A); tilt = 23.44; b.Albedo = 0.3; b.Greenhouse = 0.63; b.AtmosphereColor = 0x6060A0FF; b.Composition = new Composition(0.32, 0.6797, 0.00023, 0.000001); b.CoreTemperature = 5700; b.MagneticField = 5e-5; break;
-                case "Mars": b = Body(name, "Marte", BodyKind.Rocky, 6.4171e23, 3389.5, 24.6229, 210, 0xFFC1582F, 0xFF8A3B22); tilt = 25.19; b.Albedo = 0.25; b.Greenhouse = 0.02; b.AtmosphereColor = 0x30E0A080; b.Composition = new Composition(0.24, 0.759, 0.001, 0); b.CoreTemperature = 2200; break;
-                case "Jupiter": b = Body(name, "Giove", BodyKind.GasGiant, 1.89813e27, 69911, 9.925, 134, 0xFFD8B58A, 0xFFA87850); tilt = 3.13; b.Albedo = 0.5; b.Greenhouse = 0.9; b.CoreTemperature = 24000; b.MagneticField = 4.2e-4; break;
-                case "Saturn": b = Body(name, "Saturno", BodyKind.GasGiant, 5.6834e26, 58232, 10.656, 105, 0xFFE3CC96, 0xFFC2A468); tilt = 26.73; b.Albedo = 0.34; b.Greenhouse = 1.4; b.RingRadius = 1.4e8; b.CoreTemperature = 11000; break;
-                case "Uranus": b = Body(name, "Urano", BodyKind.IceGiant, 8.681e25, 25362, -17.24, 76, 0xFF9FD8DC, 0xFF7FB8C8); tilt = 82.23; b.Albedo = 0.3; b.Greenhouse = 0.3; b.CoreTemperature = 5000; break;
-                case "Neptune": b = Body(name, "Nettuno", BodyKind.IceGiant, 1.02413e26, 24622, 16.11, 72, 0xFF4A74E0, 0xFF3350B0); tilt = 28.32; b.Albedo = 0.29; b.Greenhouse = 1.5; b.CoreTemperature = 5400; break;
-                case "Pluto": b = Body(name, "Plutone", BodyKind.Dwarf, 1.303e22, 1188.3, -153.3, 44, 0xFFD9C3A5, 0xFF8F6F52); tilt = 119.6; b.Albedo = 0.5; break;
-                case "Ceres": b = Body(name, "Cerere", BodyKind.Dwarf, 9.38e20, 469.7, 9.07, 170, 0xFF8D8A85, 0xFF6C6964); tilt = 4; b.Albedo = 0.09; break;
+                case "Mercury": b = Body(name, "Mercurio", BodyKind.Rocky, 3.3011e23, 2439.7, 1407.6, 440, 0xFF9C9288, 0xFF6F665E); pole = Pole(281.01, 61.41); b.Albedo = 0.09; b.Composition = new Composition(0.68, 0.32, 0, 0); b.CoreTemperature = 2000; break;
+                case "Venus": b = Body(name, "Venere", BodyKind.Rocky, 4.8675e24, 6051.8, -5832.5, 737, 0xFFE6C27A, 0xFFC79A55); pole = Pole(272.76, 67.16); b.Albedo = 0.76; b.Greenhouse = 114; b.AtmosphereColor = 0x80F0D890; b.Composition = new Composition(0.31, 0.6899, 0, 0.0001); b.CoreTemperature = 5200; break;
+                case "Earth": b = Body(name, "Terra", BodyKind.Rocky, 5.9722e24, 6371, 23.9345, 288, 0xFF2F6FCB, 0xFF4C8A4A); pole = Pole(0, 90); b.Albedo = 0.3; b.Greenhouse = 0.63; b.AtmosphereColor = 0x6060A0FF; b.Composition = new Composition(0.32, 0.6797, 0.00023, 0.000001); b.CoreTemperature = 5700; b.MagneticField = 5e-5; break;
+                case "Mars": b = Body(name, "Marte", BodyKind.Rocky, 6.4171e23, 3389.5, 24.6229, 210, 0xFFC1582F, 0xFF8A3B22); pole = Pole(317.68, 52.89); b.Albedo = 0.25; b.Greenhouse = 0.02; b.AtmosphereColor = 0x30E0A080; b.Composition = new Composition(0.24, 0.759, 0.001, 0); b.CoreTemperature = 2200; break;
+                case "Jupiter": b = Body(name, "Giove", BodyKind.GasGiant, 1.89813e27, 69911, 9.925, 134, 0xFFD8B58A, 0xFFA87850); pole = Pole(268.06, 64.5); b.Albedo = 0.5; b.Greenhouse = 0.9; b.CoreTemperature = 24000; b.MagneticField = 4.2e-4; break;
+                case "Saturn": b = Body(name, "Saturno", BodyKind.GasGiant, 5.6834e26, 58232, 10.656, 105, 0xFFE3CC96, 0xFFC2A468); pole = Pole(40.59, 83.54); b.Albedo = 0.34; b.Greenhouse = 1.4; b.RingRadius = 1.4e8; b.CoreTemperature = 11000; break;
+                case "Uranus": b = Body(name, "Urano", BodyKind.IceGiant, 8.681e25, 25362, -17.24, 76, 0xFF9FD8DC, 0xFF7FB8C8); pole = Pole(257.31, -15.18); b.Albedo = 0.3; b.Greenhouse = 0.3; b.CoreTemperature = 5000; break;
+                case "Neptune": b = Body(name, "Nettuno", BodyKind.IceGiant, 1.02413e26, 24622, 16.11, 72, 0xFF4A74E0, 0xFF3350B0); pole = Pole(299.36, 43.46); b.Albedo = 0.29; b.Greenhouse = 1.5; b.CoreTemperature = 5400; break;
+                case "Pluto": b = Body(name, "Plutone", BodyKind.Dwarf, 1.303e22, 1188.3, 153.3, 44, 0xFFD9C3A5, 0xFF8F6F52); pole = Pole(132.99, -6.16); b.Albedo = 0.5; break;
+                case "Ceres": b = Body(name, "Cerere", BodyKind.Dwarf, 9.38e20, 469.7, 9.07, 170, 0xFF8D8A85, 0xFF6C6964); pole = Pole(291.42, 66.76); b.Albedo = 0.09; break;
                 default: throw new ArgumentException("Unknown body " + name, nameof(name));
             }
-            b.Obliquity = tilt * Deg;
+            b.SpinAxis = pole;
             return b;
         }
 

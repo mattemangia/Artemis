@@ -75,6 +75,31 @@ namespace Artemis.Tests
             finally { release.Set(); }
         }
 
+        [Theory]
+        [InlineData("mercury", 0.03, 0.1)]
+        [InlineData("venus", 2.64, 0.3)]
+        [InlineData("earth", 23.44, 0.1)]
+        [InlineData("mars", 25.19, 0.3)]
+        [InlineData("jupiter", 3.13, 0.3)]
+        [InlineData("saturn", 26.73, 0.3)]
+        [InlineData("uranus", 82.23, 0.5)]
+        [InlineData("neptune", 28.32, 1.5)]
+        [InlineData("pluto", 122.5, 3.5)]
+        [InlineData("ceres", 4, 1)]
+        public void PolesHaveTheKnownObliquityToTheOrbit(string id, double degrees, double tolerance)
+        {
+            var sys = PlanetaryPresets.SolarSystem(true);
+            var sun = sys.Find("sun")!;
+            var b = sys.Find(id)!;
+            var normal = Vector3D.Cross(b.Position - sun.Position, b.Velocity - sun.Velocity).Normalized;
+            double angle = Math.Acos(Vector3D.Dot(normal, b.SpinAxis.Normalized)) * 180 / Math.PI;
+            Assert.InRange(angle, degrees - tolerance, degrees + tolerance);
+            if (id != "earth") return;
+            // 1 January: northern winter.
+            double sunLatitude = Math.Asin(Vector3D.Dot((sun.Position - b.Position).Normalized, b.SpinAxis)) * 180 / Math.PI;
+            Assert.InRange(sunLatitude, -23.5, -22);
+        }
+
         [Fact]
         public void StarsMerge()
         {

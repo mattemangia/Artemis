@@ -139,7 +139,14 @@ namespace Artemis.Planetary
         public double Obliquity
         {
             get => Math.Acos(Math.Max(-1, Math.Min(1, SpinAxis.Normalized.Z)));
-            set => SpinAxis = new Vector3D(0, -Math.Sin(value), Math.Cos(value));
+            set
+            {
+                // Keeps the direction the pole leans to; an upright axis leans to ecliptic longitude 90 degrees, like the Earth's.
+                double lean = Math.Sqrt(SpinAxis.X * SpinAxis.X + SpinAxis.Y * SpinAxis.Y);
+                bool upright = lean < 1e-9 * SpinAxis.Magnitude || lean == 0;
+                double x = upright ? 0 : SpinAxis.X / lean, y = upright ? 1 : SpinAxis.Y / lean;
+                SpinAxis = new Vector3D(x * Math.Sin(value), y * Math.Sin(value), Math.Cos(value));
+            }
         }
 
         /// <summary>Mean surface (or photosphere) temperature in K.</summary>
