@@ -12,6 +12,7 @@ namespace Artemis.Matter
             public float Mass, HeatCapacity;      // kg, J/K per particle
             public float Stiffness;               // bond / contact spring, N/m
             public float Yield, Ultimate, Tensile, Ductility, CompressionFactor, Variation;
+            public float Softening;               // failure strain / strength strain of brittle bonds
             public float Friction, Restitution, CohesionForce, Damping, Diffusivity, Viscosity;
             public float Melting, Ignition, Trigger, DetonationVelocity, Energy; // Energy: J per particle
             public float Rate, SofteningExponent, SpawnTemperature, TensileStress;
@@ -23,7 +24,7 @@ namespace Artemis.Matter
         {
             public float K;                       // bond stiffness
             public float Damp;                    // bond damping, N s/m
-            public float Yield, Ultimate, Ductility, LimitT, LimitC, InvCf, Rate;
+            public float Yield, Ultimate, Ductility, LimitT, LimitC, InvCf, Rate, Softening;
             public float ContactK, ContactDamp, Friction, Cohesion, Conduction, Viscous;
         }
 
@@ -75,7 +76,13 @@ namespace Artemis.Matter
                 d.Tensile = Rescale(tensile);
                 d.TensileStress = m.TensileStrength;
                 d.Ductility = d.Brittle ? 0f : Rescale(m.Ductility);
+                // Wood, cast iron and laminates splinter: the soft lattice must not turn
+                // their little plastic strain into a long rubbery stretch.
+                if (m.Ductility < 0.05f) d.Ductility = Math.Min(d.Ductility, Math.Max(m.Ductility, 0.5f * d.Ultimate));
                 d.CompressionFactor = Math.Max(0.1f, m.CompressionFactor);
+                float strengthStress = Math.Max(1f, m.TensileStrength);
+                d.Softening = !d.Brittle ? 1f
+                    : Math.Max(1f, Math.Min(12f, 2f * m.FractureEnergy * young / (strengthStress * strengthStress * _h)));
                 d.Variation = Math.Max(0f, Math.Min(0.9f, m.StrengthVariation));
                 d.Friction = Math.Max(0f, m.Friction);
                 d.Restitution = Math.Max(0.01f, Math.Min(1f, m.Restitution));
@@ -120,6 +127,7 @@ namespace Artemis.Matter
                     p.LimitT = brittle ? Math.Min(a.Tensile, b.Tensile) : p.Yield;
                     p.LimitC = Math.Min(0.45f, brittle ? p.LimitT * cf : p.Yield * Math.Min(cf, 1.6f));
                     p.InvCf = 1f / Math.Max(0.5f, cf);
+                    p.Softening = Math.Min(a.Softening, b.Softening);
                     p.Rate = 0.5f * (a.Rate + b.Rate);
                     float e = (float)Math.Log(Math.Sqrt(a.Restitution * b.Restitution));
                     float zeta = -e / (float)Math.Sqrt(Math.PI * Math.PI + e * e);

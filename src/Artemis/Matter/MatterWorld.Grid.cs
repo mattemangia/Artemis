@@ -57,9 +57,9 @@ namespace Artemis.Matter
             _inverseCell = 1f / (_h * (1f + SkinFactor));
         }
 
-        private int CellOf(float v)
+        private int CellOf(double v)
         {
-            double c = Math.Floor(v * (double)_inverseCell);
+            double c = Math.Floor(v * _inverseCell);
             return c > 1000000 ? 1000000 : c < -1000000 ? -1000000 : (int)c;
         }
 
@@ -131,7 +131,7 @@ namespace Artemis.Matter
                 {
                     if (!IsAwake(_state[i])) continue;
                     GridUpdate(i);
-                    _refX[i] = _node[i].X; _refY[i] = _node[i].Y; _refZ[i] = _node[i].Z;
+                    _refX[i] = (float)_node[i].X; _refY[i] = (float)_node[i].Y; _refZ[i] = (float)_node[i].Z;
                 }
             }
             _workers.Run(_neighbourChunk, _activeCount);
@@ -149,7 +149,7 @@ namespace Artemis.Matter
 
         private void FindContacts(int i)
         {
-            float x = _node[i].X, y = _node[i].Y, z = _node[i].Z;
+            double x = _node[i].X, y = _node[i].Y, z = _node[i].Z;
             int cx = CellOf(x), cy = CellOf(y), cz = _dim == 3 ? CellOf(z) : 0;
             bool gas = (_state[i] & GasBit) != 0;
             int reach = _gasCount > 0 ? 2 : 1;
@@ -165,7 +165,7 @@ namespace Artemis.Matter
                         for (int j = _head[Hash(cx + dx, cy + dy, cz + dz)]; j >= 0; j = _gridNext[j])
                         {
                             if (_cell[j] != key || j == i) continue;
-                            float ex = _node[j].X - x, ey = _node[j].Y - y, ez = _node[j].Z - z;
+                            float ex = (float)(_node[j].X - x), ey = (float)(_node[j].Y - y), ez = (float)(_node[j].Z - z);
                             float r2 = ex * ex + ey * ey + ez * ez;
                             bool otherGas = (_state[j] & GasBit) != 0;
                             float range = gas ? (otherGas ? gasGas : gasSolid) : (otherGas ? gasSolid : solidRange);

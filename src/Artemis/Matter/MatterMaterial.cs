@@ -32,6 +32,12 @@ namespace Artemis.Matter
         public float TensileStrength { get; set; }
         /// <summary>Plastic strain a bond survives before breaking. Below 0.01 the material is brittle.</summary>
         public float Ductility { get; set; }
+        /// <summary>
+        /// J/m^2 needed to open a crack in a brittle material. A bond coarser than the
+        /// material's own process zone softens gradually instead of snapping, so that
+        /// the energy to break a wall does not depend on the particle spacing.
+        /// </summary>
+        public float FractureEnergy { get; set; }
         /// <summary>Compressive strength as a multiple of the tensile strength.</summary>
         public float CompressionFactor { get; set; } = 4f;
         /// <summary>Random spread of bond strength, 0..1.</summary>

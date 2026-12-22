@@ -920,19 +920,21 @@ world.Advance(1f / 60, 2000);          // returns the time really simulated
 ReadOnlySpan<float> x = world.X;       // also Y, Z, VX.., Temperature, Damage, Material, Body, State
 ```
 
-* **Model.** Hexagonal (2D) or FCC (3D) lattice of central-force bonds: elastic, then plastic flow with hardening, strain-rate strengthening and thermal softening, or brittle fracture. Unbonded particles collide with friction, cohesion and viscosity. Mixed bonds take the weaker side.
+* **Model.** Hexagonal (2D) or FCC (3D) lattice of central-force bonds: elastic, then plastic flow with hardening, strain-rate strengthening and thermal softening, or brittle fracture with gradual softening where the spacing is coarser than the crack zone (`FractureEnergy`). Unbonded particles collide with friction, cohesion and viscosity. Mixed bonds take the weaker side.
 * **Time step.** `0.3 h / SoundSpeedLimit`, shorter when something moves fast. Stiffness is capped to that wave speed and fracture strains are rescaled accordingly.
 * **Materials.** Over 100 editable presets (`MatterMaterials`); call `RefreshMaterials()` after editing one in use.
 * **Phases.** Melting, re-solidification, burning with mass accounting.
 * **Joints.** Pins, hinges, springs, torsion springs, motors, ropes; breakable. `SetCollision` turns contacts between two bodies off.
 * **Bookkeeping.** `Ledger` records all mass and impulse entering or leaving; `Save`/`Restore` continue bit for bit; results do not depend on the thread count.
-* **Sleeping.** Resting particles and bodies cost almost nothing.
+* **Sleeping.** Resting particles and bodies cost almost nothing. Positions are integrated in double precision (the public spans are float), so scenes far from the origin also come to rest.
 
 ### Limits
 
 * 2D is a thin slab, not an axisymmetric section.
 * Fracture depends on the particle spacing, as in any local-strain lattice model; material numbers are real, but results are not engineering predictions.
-* Liquids are soft contact spheres: they flow and float solids, but two still liquid layers do not overturn by density.
+* Liquids are soft contact spheres: they flow and float solids. A denser liquid resting on a lighter one overturns because touching particles trade places, a stand-in for eddies too small to resolve, not a fluid-dynamic instability.
+* **Structures are far softer than real ones**, because stiffness is capped by `SoundSpeedLimit`: sag under gravity grows with the square of the ratio. At 300 m/s a three-storey house of thin brick posts and pine floors with a concrete roof collapses under its own weight; it stands at about 900. Cost per simulated second grows in proportion, so raise it for building scenes.
+* Brittle glass cracks into a few large pieces, not into many shards; a short drop of a thin pane may leave it whole.
 * Ballistic perforation, detonation and blast behaviour are **not validated by tests**.
 * There is no rigid-body fast path: intact bodies cost as much as broken ones while awake.
 

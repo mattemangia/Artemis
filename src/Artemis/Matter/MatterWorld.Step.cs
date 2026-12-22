@@ -95,7 +95,7 @@ namespace Artemis.Matter
                 foreach (int i in _fresh)
                 {
                     if (!IsAwake(_state[i])) continue;
-                    _refX[i] = _node[i].X; _refY[i] = _node[i].Y; _refZ[i] = _node[i].Z;
+                    _refX[i] = (float)_node[i].X; _refY[i] = (float)_node[i].Y; _refZ[i] = (float)_node[i].Z;
                     FindContacts(i);
                 }
                 _fresh.Clear();
@@ -196,7 +196,6 @@ namespace Artemis.Matter
             float dt = _dt, h = _h, invDt = 1f / dt;
             var node = _node;
             var next = _next;
-            var bonds = _bonds;
             var state = _state;
             var mats = _mx;
             var pairs = _pairs;
@@ -222,6 +221,8 @@ namespace Artemis.Matter
             float half = 0.5f * h, mu = Settings.GroundFriction;
             float gasRange = _gasRange * h, gasSolidRange = GasSolidRange * h;
 
+            bool anySoft = _anySoft;
+            bool anySkipped = _count - _free.Count != _awakeCount;
             float maxSpeed2 = 0;
             double gx = 0, gy = 0, gz = 0, bx = 0, by = 0, bz = 0, sx = 0, sy = 0, sz = 0, dx0 = 0, dy0 = 0, dz0 = 0;
 
@@ -243,68 +244,14 @@ namespace Artemis.Matter
                 float soft = softness[i];
                 float mass = _mass[i];
 
-                int first = i * slots;
                 int count = _nBonds[i];
-                for (int s = 0; s < count; s++)
+                if (count > 0)
                 {
-                    ref Bond b = ref At(bonds, first + s);
-                    int j = b.J;
-                    ref Node n = ref At(node, j);
-                    float dx = n.X - a.X, dy = n.Y - a.Y, dz = n.Z - a.Z;
-                    float r2 = dx * dx + dy * dy + dz * dz;
-                    if (!(r2 > 1e-20f)) continue;
-                    float r = MathF.Sqrt(r2);
-                    float inv = 1f / r;
-                    ref Pair p = ref At(pairs, row + At(mats, j));
-                    float rest = b.Rest;
-                    float extension = r - rest;
-                    float strength = b.Strength;
-                    bool cord = strength < 0;
-                    if (cord) strength = -strength;
-                    strength *= MathF.Min(soft, At(softness, j));
-                    float vn = ((n.VX - a.VX) * dx + (n.VY - a.VY) * dy + (n.VZ - a.VZ) * dz) * inv;
-                    byte sj = At(state, j);
-                    float force;
-
-                    float scaled = strength * rest;
-                    if (extension < p.LimitT * scaled && extension > -p.LimitC * scaled)
-                    {
-                        force = p.K * extension;
-                    }
-                    else if (cord && extension < 0)
-                    {
-                        force = 0;
-                    }
-                    else
-                    {
-                        Bond updated = b;
-                        force = Overload(ref p, ref updated, r, extension / rest, strength, MathF.Abs(vn) / rest, ref heat, out bool broke);
-                        if (broke)
-                        {
-                            updated.J = ~j;
-                            b = updated;
-                            q.Broken.Add(i);
-                            if ((sj & SkipBits) != 0) { MirrorBond(j, i, ref updated); q.Broken.Add(j); q.Wake.Add(j); }
-                            continue;
-                        }
-                        bool changed = updated.Plastic != b.Plastic || updated.Rest != b.Rest;
-                        b = updated;
-                        if (changed && (sj & SkipBits) != 0) MirrorBond(j, i, ref updated);
-                    }
-
-                    if (extension < -0.2f * rest) force *= MathF.Min(4f, 1f + 10f * (-extension / rest - 0.2f));
-                    float damping = p.Damp * vn;
-                    if (cord && extension < 0) { force = 0; damping = 0; }
-                    heat += 0.5f * damping * vn * dt;
-                    force = (force + damping) * inv;
-                    float px = force * dx, py = force * dy, pz = force * dz;
-                    fx += px; fy += py; fz += pz;
-                    conduction += p.Conduction * (n.T - a.T);
-                    if ((sj & SkipBits) != 0)
-                    {
-                        sx += px * dt; sy += py * dt; sz += pz * dt;
-                        if (moving && (sj & SleepBit) != 0) q.Wake.Add(j);
-                    }
+                    var bonded = new BondSum();
+                    SumBonds(i, count, in a, soft, moving, anySoft, anySkipped, q, ref bonded);
+                    fx = bonded.FX; fy = bonded.FY; fz = bonded.FZ;
+                    heat = bonded.Heat; conduction = bonded.Conduction;
+                    sx += bonded.SX; sy += bonded.SY; sz += bonded.SZ;
                 }
 
                 int cStart = i * maxContacts;
@@ -316,7 +263,7 @@ namespace Artemis.Matter
                     byte sj = state[j];
                     if ((sj & AliveBit) == 0) continue;
                     ref Node n = ref At(node, j);
-                    float dx = n.X - a.X, dy = n.Y - a.Y, dz = n.Z - a.Z;
+                    float dx = (float)(n.X - a.X), dy = (float)(n.Y - a.Y), dz = (float)(n.Z - a.Z);
                     float r2 = dx * dx + dy * dy + dz * dz;
                     bool otherGas = (sj & GasBit) != 0;
                     ref Pair p = ref At(pairs, row + mats[j]);
@@ -373,7 +320,7 @@ namespace Artemis.Matter
                             q.Events[q.EventCount++] = new MatterEvent
                             {
                                 Kind = spark ? MatterEventKind.Spark : MatterEventKind.Impact,
-                                Position = new Vector3(a.X + 0.5f * dx, a.Y + 0.5f * dy, a.Z + 0.5f * dz),
+                                Position = new Vector3((float)a.X + 0.5f * dx, (float)a.Y + 0.5f * dy, (float)a.Z + 0.5f * dz),
                                 Velocity = new Vector3(a.VX, a.VY, a.VZ), Intensity = -vn, Material = _mat[i],
                             };
                         }
@@ -438,7 +385,7 @@ namespace Artemis.Matter
                     vx *= keep; vy *= keep; vz *= keep;
                 }
 
-                float nx = a.X + vx * dt, ny = a.Y + vy * dt, nz = a.Z + vz * dt;
+                double nx = a.X + vx * dt, ny = a.Y + vy * dt, nz = a.Z + vz * dt;
 
                 float ox = vx, oy = vy, oz = vz;
                 bool outside = false;
@@ -472,12 +419,12 @@ namespace Artemis.Matter
                 if (!(temperature > 1f)) temperature = a.T;
                 else if (temperature > 1e5f) temperature = 1e5f;
                 Node o;
-                o.X = nx; o.Y = ny; o.Z = nz; o.T = temperature;
+                o.X = nx; o.Y = ny; o.Z = nz; o.T = temperature; o.Padding = 0;
                 o.VX = vx; o.VY = vy; o.VZ = vz; o.Gas = MathF.Max(0f, a.Gas + gasDelta);
                 next[i] = o;
 
                 if (speed2 > maxSpeed2) maxSpeed2 = speed2;
-                float mx = nx - _refX[i], my = ny - _refY[i], mz = nz - _refZ[i];
+                float mx = (float)(nx - _refX[i]), my = (float)(ny - _refY[i]), mz = (float)(nz - _refZ[i]);
                 if (mx * mx + my * my + mz * mz > moved2) q.Moved = true;
 
                 if (allowSleep && !isGas)
@@ -498,7 +445,101 @@ namespace Artemis.Matter
             q.DX = dx0; q.DY = dy0; q.DZ = dz0;
         }
 
-        private void Boundary(bool solid, float plane, float limit, float sign, ref float x, ref float vn, ref float t1, ref float t2,
+        private struct BondSum
+        {
+            public float FX, FY, FZ, Heat, Conduction, SX, SY, SZ;
+        }
+
+        // The hot loop, kept in its own method so that its few locals stay in registers.
+#if NET5_0_OR_GREATER
+        [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.NoInlining)]
+#endif
+        private void SumBonds(int i, int count, in Node a, float soft, bool moving, bool anySoft, bool anySkipped, Chunk q, ref BondSum sum)
+        {
+            float dt = _dt;
+            var node = _node;
+            var state = _state;
+            var mats = _mx;
+            var pairs = _pairs;
+            var softness = _soft;
+            var bonds = _bonds;
+            int first = i * _slots;
+            int row = mats[i] * _used.Count;
+            float fx = 0, fy = 0, fz = 0, heat = 0, conduction = 0, sx = 0, sy = 0, sz = 0;
+                for (int s = 0; s < count; s++)
+                {
+                    ref Bond b = ref At(bonds, first + s);
+                    int j = b.J;
+                    ref Node n = ref At(node, j);
+                    float dx = (float)(n.X - a.X), dy = (float)(n.Y - a.Y), dz = (float)(n.Z - a.Z);
+                    float r2 = dx * dx + dy * dy + dz * dz;
+                    if (!(r2 > 1e-20f)) continue;
+#if NET5_0_OR_GREATER
+                    // Estimate plus one Newton step: cheaper than a square root and a
+                    // division, and both ends of the bond still get identical values.
+                    float inv = MathF.ReciprocalSqrtEstimate(r2);
+                    inv *= 1.5f - 0.5f * r2 * inv * inv;
+                    float r = r2 * inv;
+#else
+                    float r = MathF.Sqrt(r2);
+                    float inv = 1f / r;
+#endif
+                    ref Pair p = ref At(pairs, row + At(mats, j));
+                    float rest = b.Rest;
+                    float extension = r - rest;
+                    float strength = b.Strength;
+                    bool cord = strength < 0;
+                    if (cord) strength = -strength;
+                    if (anySoft) strength *= MathF.Min(soft, At(softness, j));
+                    float vn = ((n.VX - a.VX) * dx + (n.VY - a.VY) * dy + (n.VZ - a.VZ) * dz) * inv;
+                    byte sj = anySkipped ? At(state, j) : (byte)0;
+                    float force;
+
+                    float scaled = strength * rest;
+                    if (extension < p.LimitT * scaled && extension > -p.LimitC * scaled && b.Plastic == 0f)
+                    {
+                        force = p.K * extension;
+                    }
+                    else if (cord && extension < 0)
+                    {
+                        force = 0;
+                    }
+                    else
+                    {
+                        Bond updated = b;
+                        force = Overload(ref p, ref updated, r, extension / rest, strength, MathF.Abs(vn) / rest, ref heat, out bool broke);
+                        if (broke)
+                        {
+                            updated.J = ~j;
+                            b = updated;
+                            q.Broken.Add(i);
+                            if ((sj & SkipBits) != 0) { MirrorBond(j, i, ref updated); q.Broken.Add(j); q.Wake.Add(j); }
+                            continue;
+                        }
+                        bool changed = updated.Plastic != b.Plastic || updated.Rest != b.Rest;
+                        b = updated;
+                        if (changed && (sj & SkipBits) != 0) MirrorBond(j, i, ref updated);
+                    }
+
+                    if (extension < -0.2f * rest) force *= MathF.Min(4f, 1f + 10f * (-extension / rest - 0.2f));
+                    float damping = p.Damp * vn;
+                    if (cord && extension < 0) { force = 0; damping = 0; }
+                    heat += 0.5f * damping * vn * dt;
+                    force = (force + damping) * inv;
+                    float px = force * dx, py = force * dy, pz = force * dz;
+                    fx += px; fy += py; fz += pz;
+                    conduction += p.Conduction * (n.T - a.T);
+                    if ((sj & SkipBits) != 0)
+                    {
+                        sx += px * dt; sy += py * dt; sz += pz * dt;
+                        if (moving && (sj & SleepBit) != 0) q.Wake.Add(j);
+                    }
+                }
+            sum.FX = fx; sum.FY = fy; sum.FZ = fz; sum.Heat = heat; sum.Conduction = conduction;
+            sum.SX = sx; sum.SY = sy; sum.SZ = sz;
+        }
+
+        private void Boundary(bool solid, float plane, float limit, float sign, ref double x, ref float vn, ref float t1, ref float t2,
             float friction, int material, ref bool outside)
         {
             if (!solid)
@@ -547,12 +588,27 @@ namespace Artemis.Matter
 
             if (p.Ductility <= 0f)
             {
-                if (MathF.Abs(strain) > (tension ? p.LimitT : p.LimitC) * factor)
+                if (!tension)
+                {
+                    if (-strain > p.LimitC * factor * p.Softening)
+                    {
+                        broke = true;
+                        return 0f;
+                    }
+                    return force;
+                }
+                // Linear softening: Plastic remembers the largest tensile strain.
+                float onset = p.LimitT * strength;
+                float failure = onset * p.Softening;
+                float reached = MathF.Max(b.Plastic, strain / (rate > 1f ? 1f + p.Rate * MathF.Log(rate) : 1f));
+                if (reached <= onset) return force;
+                if (reached >= failure)
                 {
                     broke = true;
                     return 0f;
                 }
-                return force;
+                b.Plastic = reached;
+                return force * (onset * (failure - reached) / (reached * (failure - onset)));
             }
 
             float hardening = MathF.Min(1f, b.Plastic / p.Ductility);

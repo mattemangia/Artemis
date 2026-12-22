@@ -13,7 +13,7 @@ namespace Artemis.Matter
         internal double Time;
         internal long Steps;
         internal float MaxSpeed, GasSpeed, NextDetonation;
-        internal bool ListDirty;
+        internal bool ListDirty, AnySoft;
         internal int[] Free = Array.Empty<int>(), Fresh = Array.Empty<int>(), Used = Array.Empty<int>();
         internal Array Detonations = null!;
         internal object[] Bodies = Array.Empty<object>(), Joints = Array.Empty<object>();
@@ -244,7 +244,7 @@ namespace Artemis.Matter
             {
                 Owner = this, Arrays = copy, Count = _count, AwakeCount = _awakeCount, NextUid = _nextUid, GasCount = _gasCount,
                 NextJoint = _nextJoint, Time = _time, Steps = _steps, MaxSpeed = _maxSpeed, GasSpeed = _gasSpeed,
-                NextDetonation = _nextDetonation, ListDirty = _listDirty, Free = _free.ToArray(), Fresh = _fresh.ToArray(),
+                NextDetonation = _nextDetonation, ListDirty = _listDirty, AnySoft = _anySoft, Free = _free.ToArray(), Fresh = _fresh.ToArray(),
                 Used = _used.ToArray(), Detonations = detonations, Bodies = bodies, Joints = joints, Ledger = _ledger, Ignored = System.Linq.Enumerable.ToArray(_ignored),
             };
         }
@@ -268,6 +268,7 @@ namespace Artemis.Matter
             _gasSpeed = snapshot.GasSpeed;
             _nextDetonation = snapshot.NextDetonation;
             _listDirty = snapshot.ListDirty;
+            _anySoft = snapshot.AnySoft;
             _ledger = snapshot.Ledger;
             _ignored.Clear();
             foreach (long pair in snapshot.Ignored) _ignored.Add(pair);

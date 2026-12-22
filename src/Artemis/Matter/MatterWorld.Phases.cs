@@ -16,6 +16,7 @@ namespace Artemis.Matter
         private readonly List<Detonation> _detonations = new List<Detonation>();
         private readonly Queue<int> _front = new Queue<int>();
         private float _nextDetonation = float.MaxValue;
+        private bool _anySoft;   // whether any particle has ever been weakened by heat
 
         // Starts a detonation at a particle: the front reaches every connected
         // explosive particle at its distance divided by the detonation velocity.
@@ -137,6 +138,7 @@ namespace Artemis.Matter
                     if ((_state[i] & GasBit) != 0) { AgeGas(i, dt); continue; }
                     float t = _node[i].T;
                     bool burning = (_state[i] & (byte)MatterState.Burning) != 0;
+                    if ((_state[i] & LiquidBit) != 0) Overturn(i, dt);
                     if (t == ambient && !burning) { _soft[i] = 1f; continue; }
 
                     ref MaterialInfo m = ref _info[_mx[i]];
@@ -160,6 +162,58 @@ namespace Artemis.Matter
             }
         }
 
+        // Equal sized soft spheres crystallise and hold a denser layer on top of a
+        // lighter one for ever. This stands in for the unresolved eddies: touching
+        // liquid particles with the heavier one above trade places at the rate a
+        // parcel one spacing across would rise, slowed by viscosity. Each particle
+        // keeps its mass, velocity and body.
+        private void Overturn(int i, float dt)
+        {
+            Vector3 g = Settings.Gravity;
+            if (_dim == 2) g.Z = 0;
+            float gravity = g.Length();
+            if (!(gravity > 0) || _nBonds[i] != 0) return;
+            Vector3 down = g / gravity;
+            Vector3 p = Position(i);
+            int first = i * _maxContacts;
+            for (int s = 0; s < _contactCount[i]; s++)
+            {
+                int j = _contacts[first + s];
+                if (!Alive(j) || (_state[j] & (LiquidBit | GasBit)) != LiquidBit || _nBonds[j] != 0) continue;
+                if (_mass[i] < 1.03f * _mass[j]) continue;   // i is the denser one
+                Vector3 d = Position(j) - p;
+                if (d.LengthSquared() > 1.44f * _h * _h || Vector3.Dot(d, down) < 0.4f * _h) continue;
+                _quiet[i] = 0;
+                Wake(j);
+                float contrast = 1f - _mass[j] / _mass[i];
+                float speed = (float)Math.Sqrt(gravity * _h * contrast);
+                float viscosity = Math.Max(_info[_mx[i]].Viscosity, _info[_mx[j]].Viscosity);
+                if (viscosity > 0)
+                {
+                    float densityDifference = (_mass[i] - _mass[j]) / _cellVolume;
+                    speed = Math.Min(speed, densityDifference * gravity * _h * _h / (18f * viscosity));
+                }
+                uint hash = unchecked((uint)_uid[i] * 2654435761u ^ (uint)_uid[j] * 2246822519u ^ (uint)_steps * 3266489917u);
+                hash ^= hash >> 15;
+                hash = unchecked(hash * 668265263u);
+                hash ^= hash >> 13;
+                if ((hash & 0xFFFFFF) >= speed * dt / _h * 16777216f) continue;
+
+                Node a = _node[i], b = _node[j];
+                (a.X, b.X) = (b.X, a.X);
+                (a.Y, b.Y) = (b.Y, a.Y);
+                (a.Z, b.Z) = (b.Z, a.Z);
+                _node[i] = _next[i] = a;
+                _node[j] = _next[j] = b;
+                GridUpdate(i);
+                GridUpdate(j);
+                Dirty(i);
+                Dirty(j);
+                _listDirty = true;
+                return;
+            }
+        }
+
         private void SetTemperature(int i, float t)
         {
             _node[i].T = t;
@@ -174,7 +228,11 @@ namespace Artemis.Matter
             float ambient = Settings.AmbientTemperature;
             float homologous = (_node[i].T - ambient) / Math.Max(1f, m.Melting - ambient);
             if (homologous <= 0) _soft[i] = 1f;
-            else _soft[i] = Math.Max(0.05f, 1f - (float)Math.Pow(Math.Min(1f, homologous), m.SofteningExponent));
+            else
+            {
+                _soft[i] = Math.Max(0.05f, 1f - (float)Math.Pow(Math.Min(1f, homologous), m.SofteningExponent));
+                _anySoft = true;
+            }
         }
 
         private void Transition(int i, ref MaterialInfo m, float dt)

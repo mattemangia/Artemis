@@ -34,10 +34,13 @@ namespace Artemis.Matter
         // State of one particle that changes every substep; double buffered. For a
         // particle that is not integrated both buffers hold the same value.
         [StructLayout(LayoutKind.Sequential)]
+        // Positions are double: in float, a slow particle far from the origin cannot
+        // move at all (v dt drops below half an ulp) and jitters for ever.
         private struct Node
         {
-            public float X, Y, Z, T;
-            public float VX, VY, VZ, Gas;
+            public double X, Y, Z;
+            public float T, Gas;
+            public float VX, VY, VZ, Padding;
         }
 
         // Every bond is stored on both ends with identical state.
@@ -189,7 +192,7 @@ namespace Artemis.Matter
                 for (int i = c << ChunkShift; i < end; i++)
                 {
                     ref Node n = ref _node[i];
-                    _px[i] = n.X; _py[i] = n.Y; _pz[i] = n.Z;
+                    _px[i] = (float)n.X; _py[i] = (float)n.Y; _pz[i] = (float)n.Z;
                     _vx[i] = n.VX; _vy[i] = n.VY; _vz[i] = n.VZ;
                     _temp[i] = n.T;
                     int initial = _nBonds0[i];
@@ -230,7 +233,7 @@ namespace Artemis.Matter
 
         private bool Alive(int i) => (_state[i] & AliveBit) != 0;
 
-        private Vector3 Position(int i) => new Vector3(_node[i].X, _node[i].Y, _node[i].Z);
+        private Vector3 Position(int i) => new Vector3((float)_node[i].X, (float)_node[i].Y, (float)_node[i].Z);
         private Vector3 Velocity(int i) => new Vector3(_node[i].VX, _node[i].VY, _node[i].VZ);
     }
 }

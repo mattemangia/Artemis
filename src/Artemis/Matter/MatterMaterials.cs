@@ -87,6 +87,7 @@ namespace Artemis.Matter
         {
             var m = Add(id, name, it, cat, MatterPhase.Solid, density, e, tensile, tensile, 0f, compression, color, melt, cp, cond);
             m.StrengthVariation = variation; m.Friction = 0.6f; m.Restitution = 0.2f; m.RateSensitivity = 0.02f;
+            m.FractureEnergy = cat == MatterCategory.Glass ? 8f : cat == MatterCategory.Ceramic ? 40f : cat == MatterCategory.Organic ? 1000f : 90f;
             return m;
         }
 
@@ -145,7 +146,7 @@ namespace Artemis.Matter
             Brittle("plaster", "Plaster", "Intonaco", MatterCategory.Construction, 1100, 3, 1.5f, 5, 0xFFEAE6DE, 1700, 1090, 0.4f);
 
             // Glass and polymers.
-            var glass = Brittle("glass", "Glass", "Vetro", MatterCategory.Glass, 2500, 70, 45, 15, 0x669FD8E0, 1700, 840, 1, 0.35f);
+            var glass = Brittle("glass", "Glass", "Vetro", MatterCategory.Glass, 2500, 70, 45, 15, 0x669FD8E0, 1700, 840, 1, 0.6f);
             glass.Opacity = 0.35f; glass.Roughness = 0.05f;
             var armGlass = Brittle("glass_armoured", "Armoured glass", "Vetro blindato", MatterCategory.Glass, 2450, 72, 180, 12, 0x7779C4B4, 1700, 900, 1, 0.2f);
             armGlass.Opacity = 0.45f; armGlass.Roughness = 0.05f;

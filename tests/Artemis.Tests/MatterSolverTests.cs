@@ -77,6 +77,37 @@ public class MatterSolverTests
     }
 
     [Fact]
+    public void Stack_FarFromTheOrigin_FallsAsleep()
+    {
+        using var w = World(2, 0.05f, 200, gravity: true);
+        w.Settings.BoundsMax = new Vector3(2000, 100, 100);
+        for (int level = 0; level < 6; level++)
+            w.AddBody(new BoxShape(0.3f, 0.3f), M(level % 2 == 0 ? "rubber" : "uhmwpe"), new Vector3(400, 0.18f + level * 0.32f, 0), Quaternion.Identity, Vector3.Zero);
+        Run(w, 4f);
+        Assert.Equal(0, w.AwakeCount);
+    }
+
+    [Fact]
+    public void HeavyDrop_SnapsAWoodenBeam_AndOnlyBendsASteelOne()
+    {
+        int Pieces(string material)
+        {
+            using var w = World(2, 0.04f, 300, gravity: true);
+            foreach (float x in new[] { -1.4f, 1.4f })
+                w.AddBody(new BoxShape(0.3f, 0.8f), M("concrete"), new Vector3(x, 0.4f, 0), Quaternion.Identity, Vector3.Zero, true);
+            int beam = w.AddBody(new BoxShape(3.2f, 0.16f), M(material), new Vector3(0, 0.89f, 0), Quaternion.Identity, Vector3.Zero);
+            w.AddBody(new BoxShape(0.9f, 0.9f), M("tungsten"), new Vector3(0, 3.25f, 0), Quaternion.Identity, Vector3.Zero);
+            Run(w, 1f);
+            var x_ = w.X.ToArray();
+            var body = w.Body.ToArray();
+            Assert.All(Enumerable.Range(0, w.Count).Where(i => body[i] == beam), i => Assert.True(float.IsFinite(x_[i])));
+            return w.CountFragments(beam);
+        }
+        Assert.True(Pieces("pine") >= 2);
+        Assert.Equal(1, Pieces("steel_mild"));
+    }
+
+    [Fact]
     public void GlassPlate_ShattersWhereSteelDentsInOnePiece()
     {
         (int fragments, float bulge) Strike(string plate)
@@ -162,6 +193,24 @@ public class MatterSolverTests
         }
         float iron = Settle("iron"), balsa = Settle("balsa");
         Assert.True(balsa > iron + 0.1f, $"iron {iron}, balsa {balsa}");
+    }
+
+    [Fact]
+    public void Liquids_DenserLayerOnTopOverturns()
+    {
+        using var w = World(2, 0.02f, 40, gravity: true);
+        w.Settings.BoundsMin = new Vector3(-0.2f, 0, -1);
+        w.Settings.BoundsMax = new Vector3(0.2f, 10, 1);
+        w.Settings.SolidBounds = MatterBounds.MinY | MatterBounds.MinX | MatterBounds.MaxX;
+        Vector3[] Layer(int firstRow) => Enumerable.Range(0, 180)
+            .Select(k => new Vector3((k % 18 - 8.5f) * 0.021f, 0.012f + (firstRow + k / 18) * 0.019f, 0)).ToArray();
+        int light = w.AddLoose(Layer(0), M("gasoline"), Vector3.Zero);
+        int heavy = w.AddLoose(Layer(10), M("water"), Vector3.Zero);
+        double mass = w.TotalMass();
+        Run(w, 6f);
+        float yHeavy = w.GetBodyStats(heavy).CenterOfMass.Y, yLight = w.GetBodyStats(light).CenterOfMass.Y;
+        Assert.True(yHeavy < yLight - 0.04f, $"water {yHeavy}, gasoline {yLight}");
+        Assert.Equal(mass, w.TotalMass(), 6);
     }
 
     [Fact]
