@@ -97,18 +97,27 @@ namespace Artemis.Planetary
                 job.Masses[i] = bodies[i].Mass;
                 job.Radii[i] = bodies[i].Radius;
             }
-            void Build()
-            {
-                // Leave cores for the thread that is drawing frames.
-                int degree = background ? Math.Max(1, Environment.ProcessorCount / 2) : -1;
-                for (int i = 0; i < copies.Length; i++)
-                    job.Templates[i] = GetTemplate(copies[i], counts[i], dimensions, steps, referenceSpeed, degree, job);
-            }
-            // A dedicated thread, not a pool work item: those wait behind the parallel loops of the running
-            // simulation, and under load the build could be starved while simulated time is held for it.
+            // Background builds must not touch the thread pool. Even from a dedicated thread, every
+            // Parallel.For waits for the helpers it queued, and those wait behind the loops of the running
+            // simulation, so a busy machine would starve the build while simulated time is held for it.
+            // Hence one dedicated thread per body, each working serially.
+            void Build(int i) =>
+                job.Templates[i] = GetTemplate(copies[i], counts[i], dimensions, steps, referenceSpeed, background ? 1 : -1, job);
             if (background)
-                job.Work = Task.Factory.StartNew(Build, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            else Build();
+            {
+                var work = new Task[copies.Length];
+                for (int i = 0; i < work.Length; i++)
+                {
+                    int body = i;
+                    work[i] = Task.Factory.StartNew(() => Build(body), CancellationToken.None,
+                        TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                }
+                job.Work = work.Length == 1 ? work[0] : Task.WhenAll(work);
+            }
+            else
+            {
+                for (int i = 0; i < copies.Length; i++) Build(i);
+            }
             return job;
         }
 

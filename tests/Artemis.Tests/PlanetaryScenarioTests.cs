@@ -56,6 +56,26 @@ namespace Artemis.Tests
         }
 
         [Fact]
+        public void BackgroundBuildDoesNotNeedTheThreadPool()
+        {
+            // Every pool thread is blocked: a build relying on the pool would never finish.
+            var release = new System.Threading.ManualResetEventSlim();
+            System.Threading.ThreadPool.GetMinThreads(out int workers, out _);
+            var blockers = new System.Threading.Tasks.Task[workers * 4];
+            for (int i = 0; i < blockers.Length; i++) blockers[i] = System.Threading.Tasks.Task.Run(() => release.Wait());
+            try
+            {
+                var sys = PlanetaryPresets.TheiaImpact(false, 1000);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var job = PlanetaryImpactSimulation.Prepare(sys.Bodies[0], sys.Bodies[1], 1037, 3);
+                while (!job.IsReady && clock.Elapsed.TotalSeconds < 10) System.Threading.Thread.Sleep(5);
+                Assert.True(job.IsReady, "stuck at " + job.Progress);
+                job.Wait();
+            }
+            finally { release.Set(); }
+        }
+
+        [Fact]
         public void StarsMerge()
         {
             var sys = Blocking(700);
