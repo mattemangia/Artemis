@@ -436,18 +436,31 @@ public class MatterStructureTests
         w.ApplyImpulse(new Vector3(3.2f, 2.1f, dim == 3 ? 1.05f : 0), 0.1f, new Vector3(1, 3, dim == 3 ? 2 : 0));
         for (int i = 0; i < 50; i++) w.Advance(1f, 1);
 
-        double[] Totals(bool wide)
+        const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        double[] Fields(object totals) =>
+            totals.GetType().GetFields().Where(f => f.FieldType == typeof(double)).Select(f => (double)f.GetValue(totals)!).ToArray();
+        object Gather(bool wide)
         {
             w.Settings.UseSimd = wide;
-            const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
             typeof(MatterWorld).GetField("_driven", hidden)!.SetValue(w, 0);
             object totals = typeof(MatterWorld).GetMethod("Totals", hidden)!.Invoke(w, new object[] { body })!;
             typeof(MatterWorld).GetField("_driven", hidden)!.SetValue(w, 0);
-            return totals.GetType().GetFields().Where(f => f.FieldType == typeof(double)).Select(f => (double)f.GetValue(totals)!).ToArray();
+            return totals;
+        }
+        double[] Totals(bool wide) => Fields(Gather(wide));
+        // The two-doubles-a-register version is what Arm64 uses; call it on any machine.
+        double[] Narrow()
+        {
+            object totals = Gather(false);
+            foreach (FieldInfo f in totals.GetType().GetFields())
+                if (f.FieldType == typeof(double)) f.SetValue(totals, 0.0);
+            typeof(MatterWorld).GetMethod("SumBody128", hidden)!.Invoke(w, new[] { totals });
+            return Fields(totals);
         }
 
         double[] plain = Totals(false), vectorised = Totals(true);
         Assert.Contains(plain, v => v != 0);
         Assert.Equal(plain, vectorised);
+        Assert.Equal(plain, Narrow());
     }
 }

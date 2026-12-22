@@ -924,11 +924,11 @@ ReadOnlySpan<float> x = world.X;       // also Y, Z, VX.., Temperature, Damage, 
 * **Time step.** `0.3 h / SoundSpeedLimit`, shorter when something moves fast. Stiffness is capped to that wave speed and fracture strains are rescaled accordingly.
 * **Materials.** Over 100 editable presets (`MatterMaterials`); call `RefreshMaterials()` after editing one in use.
 * **Cracks.** `NotchSensitivity` (glass) weakens a particle's remaining bonds after its first break, so cracks run and branch; an unbroken piece is no weaker.
-* **Speed.** On x86 with AVX, elastic bonds are evaluated four at a time (`UseSimd`), rounding aside identically to the scalar path. Intact interior particles keep no contact list. One helper thread joins for every 1000 awake particles beyond the first 1000, up to the thread limit.
+* **Speed.** On x86 with AVX and on Arm64 (NEON, so also Apple silicon), elastic bonds are evaluated four at a time (`UseSimd`); each bond is rounded exactly as in the scalar path. Intact interior particles keep no contact list. One helper thread joins for every 1000 awake particles beyond the first 1000, up to the thread limit. With `Threads = 0` the limit is one thread per core, except on macOS where it is one per performance core: every substep waits for its slowest chunk.
 * **Editing.** `TransformBody` rotates and moves a live body with its damage, plastic flow and joints.
 * **Phases.** Melting, re-solidification, burning with mass accounting.
 * **Joints.** Pins, hinges, springs, torsion springs, motors, ropes; breakable. `SetCollision` turns contacts between two bodies off.
-* **Bookkeeping.** `Ledger` records all mass and impulse entering or leaving; `Save`/`Restore` continue bit for bit; results do not depend on the thread count.
+* **Bookkeeping.** `Ledger` records all mass and impulse entering or leaving; `Save`/`Restore` continue bit for bit; results do not depend on the thread count (x86 and Arm64 differ by rounding).
 * **Sleeping.** Resting particles and bodies cost almost nothing. Positions are integrated in double precision (the public spans are float), so scenes far from the origin also come to rest.
 
 ### Limits

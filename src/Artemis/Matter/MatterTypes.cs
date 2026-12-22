@@ -83,7 +83,7 @@ namespace Artemis.Matter
         /// the scalar solver, which differs only by rounding.
         /// </summary>
         public bool UseSimd { get; set; } = true;
-        /// <summary>Worker threads; 0 uses one per core.</summary>
+        /// <summary>Threads stepping the world; 0 uses one per core, or one per performance core on macOS.</summary>
         public int Threads { get; set; }
     }
 

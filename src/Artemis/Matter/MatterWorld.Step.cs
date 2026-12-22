@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+#if NET7_0_OR_GREATER
+using System.Runtime.Intrinsics;
+#endif
 using Vector3 = System.Numerics.Vector3;
 
 namespace Artemis.Matter
@@ -254,7 +257,7 @@ namespace Artemis.Matter
             bool anySkipped = _count - _free.Count != _awakeCount;
             float maxSpeed2 = 0;
 #if NET7_0_OR_GREATER
-            bool simd = Settings.UseSimd && System.Runtime.Intrinsics.X86.Avx.IsSupported;
+            bool simd = Settings.UseSimd && VectorBondsSupported;
 #endif
             double gx = 0, gy = 0, gz = 0, bx = 0, by = 0, bz = 0, sx = 0, sy = 0, sz = 0, dx0 = 0, dy0 = 0, dz0 = 0;
 
@@ -510,12 +513,25 @@ namespace Artemis.Matter
                     float dx = (float)(n.X - a.X), dy = (float)(n.Y - a.Y), dz = (float)(n.Z - a.Z);
                     float r2 = dx * dx + dy * dy + dz * dz;
                     if (!(r2 > 1e-20f)) continue;
-#if NET5_0_OR_GREATER
-                    // Estimate plus one Newton step: cheaper than a square root and a
-                    // division, and both ends of the bond still get identical values.
-                    float inv = MathF.ReciprocalSqrtEstimate(r2);
-                    inv *= 1.5f - 0.5f * r2 * inv * inv;
-                    float r = r2 * inv;
+#if NET7_0_OR_GREATER
+                    float r, inv;
+                    if (System.Runtime.Intrinsics.X86.Sse.IsSupported)
+                    {
+                        // Estimate plus one Newton step: cheaper than a square root and a
+                        // division, and both ends of the bond still get identical values.
+                        // The instruction is named: MathF's estimate becomes a more precise
+                        // one on AVX-512 machines and would not match the vector loop.
+                        inv = System.Runtime.Intrinsics.X86.Sse.ReciprocalSqrtScalar(Vector128.CreateScalarUnsafe(r2)).ToScalar();
+                        inv *= 1.5f - 0.5f * r2 * inv * inv;
+                        r = r2 * inv;
+                    }
+                    else
+                    {
+                        // Elsewhere the estimate is much coarser (Arm64: 8 bits), which would
+                        // leave every bond slightly short of its true length.
+                        r = MathF.Sqrt(r2);
+                        inv = 1f / r;
+                    }
 #else
                     float r = MathF.Sqrt(r2);
                     float inv = 1f / r;

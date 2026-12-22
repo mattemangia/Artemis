@@ -1,6 +1,7 @@
 #if NET7_0_OR_GREATER
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Artemis.Matter
@@ -9,8 +10,40 @@ namespace Artemis.Matter
     // in the plain elastic range, whatever their materials; anything else goes
     // through the scalar loop. Both paths round each bond identically, so the two ends of a
     // bond never disagree on whether it has yielded.
+    //
+    // One method serves AVX and Arm64 NEON: the arithmetic is on four floats, and only
+    // loading the positions (doubles) and inverting the length differ. The branches on
+    // IsSupported are constants to the JIT.
     public sealed partial class MatterWorld
     {
+        private static bool VectorBondsSupported => Avx.IsSupported || AdvSimd.Arm64.IsSupported;
+
+        // Two-register shuffles. (a0 b0 a1 b1), (a2 b2 a3 b3), (a0 a1 b0 b1), (a2 a3 b2 b3).
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<float> UnpackLow(Vector128<float> a, Vector128<float> b) =>
+            Sse.IsSupported ? Sse.UnpackLow(a, b) : AdvSimd.Arm64.ZipLow(a, b);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<float> UnpackHigh(Vector128<float> a, Vector128<float> b) =>
+            Sse.IsSupported ? Sse.UnpackHigh(a, b) : AdvSimd.Arm64.ZipHigh(a, b);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<float> LowHalves(Vector128<float> a, Vector128<float> b) =>
+            Sse.IsSupported ? Sse.MoveLowToHigh(a, b) : AdvSimd.Arm64.ZipLow(a.AsDouble(), b.AsDouble()).AsSingle();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<float> HighHalves(Vector128<float> a, Vector128<float> b) =>
+            Sse.IsSupported ? Sse.MoveHighToLow(b, a) : AdvSimd.Arm64.ZipHigh(a.AsDouble(), b.AsDouble()).AsSingle();
+
+        // (float)a0, (float)a1, (float)b0, (float)b1, rounded as a C# cast rounds.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector128<float> Narrow(Vector128<double> a, Vector128<double> b) =>
+            AdvSimd.Arm64.ConvertToSingleUpper(AdvSimd.Arm64.ConvertToSingleLower(a), b);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool AllLanes(Vector128<float> mask) =>
+            Sse.IsSupported ? Sse.MoveMask(mask) == 0xF : AdvSimd.Arm64.MinAcross(mask.AsUInt32()).ToScalar() == uint.MaxValue;
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.NoInlining)]
         private void SumBondsWide(int i, int count, in Node a, float soft, bool moving, bool anySoft, bool anySkipped, Chunk q, ref BondSum sum)
         {
@@ -30,7 +63,16 @@ namespace Artemis.Matter
             int row = mi * _used.Count;
             ref Pair p = ref At(pairs, row + mi);
 
-            Vector256<double> ax = Vector256.Create(a.X), ay = Vector256.Create(a.Y), az = Vector256.Create(a.Z);
+            Vector256<double> ax = default, ay = default, az = default;      // AVX
+            Vector128<double> nax = default, nay = default, naz = default;   // Arm64
+            if (Avx.IsSupported)
+            {
+                ax = Vector256.Create(a.X); ay = Vector256.Create(a.Y); az = Vector256.Create(a.Z);
+            }
+            else
+            {
+                nax = Vector128.Create(a.X); nay = Vector128.Create(a.Y); naz = Vector128.Create(a.Z);
+            }
             Vector128<float> avx = Vector128.Create(a.VX), avy = Vector128.Create(a.VY), avz = Vector128.Create(a.VZ);
             Vector128<float> aT = Vector128.Create(a.T);
             Vector128<float> sameK = Vector128.Create(p.K), sameDamp = Vector128.Create(p.Damp), sameConductance = Vector128.Create(p.Conduction);
@@ -66,12 +108,12 @@ namespace Artemis.Matter
                     ref Pair p3 = ref At(pairs, row + m3);
                     Vector128<float> c0 = Vector128.LoadUnsafe(ref p0.K), c1 = Vector128.LoadUnsafe(ref p1.K);
                     Vector128<float> c2 = Vector128.LoadUnsafe(ref p2.K), c3 = Vector128.LoadUnsafe(ref p3.K);
-                    Vector128<float> a0 = Sse.UnpackLow(c0, c1), a1 = Sse.UnpackHigh(c0, c1);
-                    Vector128<float> a2 = Sse.UnpackLow(c2, c3), a3 = Sse.UnpackHigh(c2, c3);
-                    k = Sse.MoveLowToHigh(a0, a2);
-                    damp = Sse.MoveHighToLow(a2, a0);
-                    limitT = Sse.MoveLowToHigh(a1, a3);
-                    limitC = Sse.MoveHighToLow(a3, a1);
+                    Vector128<float> a0 = UnpackLow(c0, c1), a1 = UnpackHigh(c0, c1);
+                    Vector128<float> a2 = UnpackLow(c2, c3), a3 = UnpackHigh(c2, c3);
+                    k = LowHalves(a0, a2);
+                    damp = HighHalves(a0, a2);
+                    limitT = LowHalves(a1, a3);
+                    limitC = HighHalves(a1, a3);
                     conductance = Vector128.Create(p0.Conduction, p1.Conduction, p2.Conduction, p3.Conduction);
                 }
 
@@ -80,39 +122,67 @@ namespace Artemis.Matter
                 ref Node n2 = ref At(node, j2);
                 ref Node n3 = ref At(node, j3);
 
-                // Positions: four (x, y, z, temperature|gas) rows into columns.
-                Vector256<double> r0 = Vector256.LoadUnsafe(ref n0.X), r1 = Vector256.LoadUnsafe(ref n1.X);
-                Vector256<double> r2 = Vector256.LoadUnsafe(ref n2.X), r3 = Vector256.LoadUnsafe(ref n3.X);
-                Vector256<double> t0 = Avx.UnpackLow(r0, r1), t1 = Avx.UnpackHigh(r0, r1);
-                Vector256<double> t2 = Avx.UnpackLow(r2, r3), t3 = Avx.UnpackHigh(r2, r3);
-                Vector128<float> dx = Avx.ConvertToVector128Single(Avx.Subtract(Avx.Permute2x128(t0, t2, 0x20), ax));
-                Vector128<float> dy = Avx.ConvertToVector128Single(Avx.Subtract(Avx.Permute2x128(t1, t3, 0x20), ay));
-                Vector128<float> dz = Avx.ConvertToVector128Single(Avx.Subtract(Avx.Permute2x128(t0, t2, 0x31), az));
-                Vector256<float> packed = Avx.Permute2x128(t1, t3, 0x31).AsSingle();
-                Vector128<float> temperature = Sse.Shuffle(packed.GetLower(), packed.GetUpper(), 0x88);
+                // Positions: four (x, y, z, temperature|gas) rows into offsets from this
+                // particle (subtracted in double) and the neighbours' temperatures.
+                Vector128<float> dx, dy, dz, temperature;
+                if (Avx.IsSupported)
+                {
+                    Vector256<double> r0 = Vector256.LoadUnsafe(ref n0.X), r1 = Vector256.LoadUnsafe(ref n1.X);
+                    Vector256<double> r2 = Vector256.LoadUnsafe(ref n2.X), r3 = Vector256.LoadUnsafe(ref n3.X);
+                    Vector256<double> t0 = Avx.UnpackLow(r0, r1), t1 = Avx.UnpackHigh(r0, r1);
+                    Vector256<double> t2 = Avx.UnpackLow(r2, r3), t3 = Avx.UnpackHigh(r2, r3);
+                    dx = Avx.ConvertToVector128Single(Avx.Subtract(Avx.Permute2x128(t0, t2, 0x20), ax));
+                    dy = Avx.ConvertToVector128Single(Avx.Subtract(Avx.Permute2x128(t1, t3, 0x20), ay));
+                    dz = Avx.ConvertToVector128Single(Avx.Subtract(Avx.Permute2x128(t0, t2, 0x31), az));
+                    Vector256<float> packed = Avx.Permute2x128(t1, t3, 0x31).AsSingle();
+                    temperature = Sse.Shuffle(packed.GetLower(), packed.GetUpper(), 0x88);
+                }
+                else
+                {
+                    // Two doubles a register: particles 0, 1 and 2, 3 separately.
+                    Vector128<double> xy0 = Vector128.LoadUnsafe(ref n0.X), xy1 = Vector128.LoadUnsafe(ref n1.X);
+                    Vector128<double> xy2 = Vector128.LoadUnsafe(ref n2.X), xy3 = Vector128.LoadUnsafe(ref n3.X);
+                    Vector128<double> zt0 = Vector128.LoadUnsafe(ref n0.Z), zt1 = Vector128.LoadUnsafe(ref n1.Z);
+                    Vector128<double> zt2 = Vector128.LoadUnsafe(ref n2.Z), zt3 = Vector128.LoadUnsafe(ref n3.Z);
+                    dx = Narrow(AdvSimd.Arm64.ZipLow(xy0, xy1) - nax, AdvSimd.Arm64.ZipLow(xy2, xy3) - nax);
+                    dy = Narrow(AdvSimd.Arm64.ZipHigh(xy0, xy1) - nay, AdvSimd.Arm64.ZipHigh(xy2, xy3) - nay);
+                    dz = Narrow(AdvSimd.Arm64.ZipLow(zt0, zt1) - naz, AdvSimd.Arm64.ZipLow(zt2, zt3) - naz);
+                    temperature = LowHalves(UnpackHigh(zt0.AsSingle(), zt1.AsSingle()), UnpackHigh(zt2.AsSingle(), zt3.AsSingle()));
+                }
 
-                Vector128<float> length2 = Sse.Add(Sse.Add(Sse.Multiply(dx, dx), Sse.Multiply(dy, dy)), Sse.Multiply(dz, dz));
-                Vector128<float> inv = Sse.ReciprocalSqrt(length2);
-                inv = Sse.Multiply(inv, Sse.Subtract(threeHalves, Sse.Multiply(Sse.Multiply(Sse.Multiply(half, length2), inv), inv)));
-                Vector128<float> length = Sse.Multiply(length2, inv);
+                Vector128<float> length2 = dx * dx + dy * dy + dz * dz;
+                // The same two steps as the scalar loop on each architecture: an estimate
+                // and a Newton step on x86; a true root on Arm64, whose estimate is too coarse.
+                Vector128<float> inv, length;
+                if (Sse.IsSupported)
+                {
+                    inv = Sse.ReciprocalSqrt(length2);
+                    inv *= threeHalves - half * length2 * inv * inv;
+                    length = length2 * inv;
+                }
+                else
+                {
+                    length = Vector128.Sqrt(length2);
+                    inv = Vector128.Create(1f) / length;
+                }
 
                 // Bonds: four (partner, rest, strength, plastic) rows into columns.
                 Vector128<float> s0 = Vector128.LoadUnsafe(ref Unsafe.As<Bond, float>(ref b0));
                 Vector128<float> s1 = Vector128.LoadUnsafe(ref Unsafe.As<Bond, float>(ref b1));
                 Vector128<float> s2 = Vector128.LoadUnsafe(ref Unsafe.As<Bond, float>(ref b2));
                 Vector128<float> s3 = Vector128.LoadUnsafe(ref Unsafe.As<Bond, float>(ref b3));
-                Vector128<float> u0 = Sse.UnpackLow(s0, s1), u1 = Sse.UnpackHigh(s0, s1);
-                Vector128<float> u2 = Sse.UnpackLow(s2, s3), u3 = Sse.UnpackHigh(s2, s3);
-                Vector128<float> rest = Sse.MoveHighToLow(u2, u0);
-                Vector128<float> strength = Sse.MoveLowToHigh(u1, u3);
-                Vector128<float> plastic = Sse.MoveHighToLow(u3, u1);
+                Vector128<float> u0 = UnpackLow(s0, s1), u1 = UnpackHigh(s0, s1);
+                Vector128<float> u2 = UnpackLow(s2, s3), u3 = UnpackHigh(s2, s3);
+                Vector128<float> rest = HighHalves(u0, u2);
+                Vector128<float> strength = LowHalves(u1, u3);
+                Vector128<float> plastic = HighHalves(u1, u3);
 
-                Vector128<float> extension = Sse.Subtract(length, rest);
-                Vector128<float> scaled = Sse.Multiply(strength, rest);
-                Vector128<float> elastic = Sse.And(
-                    Sse.And(Sse.CompareLessThan(extension, Sse.Multiply(limitT, scaled)), Sse.CompareGreaterThan(extension, Sse.Subtract(Vector128<float>.Zero, Sse.Multiply(limitC, scaled)))),
-                    Sse.And(Sse.CompareEqual(plastic, Vector128<float>.Zero), Sse.CompareGreaterThan(extension, Sse.Multiply(Vector128.Create(-0.2f), rest))));
-                if (Sse.MoveMask(elastic) != 0xF || Sse.MoveMask(Sse.CompareGreaterThan(length2, Vector128.Create(1e-20f))) != 0xF)
+                Vector128<float> extension = length - rest;
+                Vector128<float> scaled = strength * rest;
+                Vector128<float> elastic =
+                    Vector128.LessThan(extension, limitT * scaled) & Vector128.GreaterThan(extension, Vector128<float>.Zero - limitC * scaled)
+                    & Vector128.Equals(plastic, Vector128<float>.Zero) & Vector128.GreaterThan(extension, Vector128.Create(-0.2f) * rest);
+                if (!AllLanes(elastic) || !AllLanes(Vector128.GreaterThan(length2, Vector128.Create(1e-20f))))
                 {
                     SumBonds(i, from, from + lanes, in a, soft, moving, anySoft, anySkipped, q, ref sum);
                     continue;
@@ -121,22 +191,22 @@ namespace Artemis.Matter
                 // Velocities.
                 Vector128<float> v0 = Vector128.LoadUnsafe(ref n0.VX), v1 = Vector128.LoadUnsafe(ref n1.VX);
                 Vector128<float> v2 = Vector128.LoadUnsafe(ref n2.VX), v3 = Vector128.LoadUnsafe(ref n3.VX);
-                Vector128<float> w0 = Sse.UnpackLow(v0, v1), w1 = Sse.UnpackHigh(v0, v1);
-                Vector128<float> w2 = Sse.UnpackLow(v2, v3), w3 = Sse.UnpackHigh(v2, v3);
-                Vector128<float> vx = Sse.Subtract(Sse.MoveLowToHigh(w0, w2), avx);
-                Vector128<float> vy = Sse.Subtract(Sse.MoveHighToLow(w2, w0), avy);
-                Vector128<float> vz = Sse.Subtract(Sse.MoveLowToHigh(w1, w3), avz);
-                Vector128<float> vn = Sse.Multiply(Sse.Add(Sse.Add(Sse.Multiply(vx, dx), Sse.Multiply(vy, dy)), Sse.Multiply(vz, dz)), inv);
+                Vector128<float> w0 = UnpackLow(v0, v1), w1 = UnpackHigh(v0, v1);
+                Vector128<float> w2 = UnpackLow(v2, v3), w3 = UnpackHigh(v2, v3);
+                Vector128<float> vx = LowHalves(w0, w2) - avx;
+                Vector128<float> vy = HighHalves(w0, w2) - avy;
+                Vector128<float> vz = LowHalves(w1, w3) - avz;
+                Vector128<float> vn = (vx * dx + vy * dy + vz * dz) * inv;
 
-                Vector128<float> damping = Sse.Multiply(damp, vn);
-                Vector128<float> force = Sse.Multiply(Sse.Add(Sse.Multiply(k, extension), damping), inv);
-                Vector128<float> used = Sse2.CompareGreaterThan(Vector128.Create(lanes), Vector128.Create(0, 1, 2, 3)).AsSingle();
-                force = Sse.And(force, used);
-                fx = Sse.Add(fx, Sse.Multiply(force, dx));
-                fy = Sse.Add(fy, Sse.Multiply(force, dy));
-                fz = Sse.Add(fz, Sse.Multiply(force, dz));
-                heat = Sse.Add(heat, Sse.And(used, Sse.Multiply(Sse.Multiply(Sse.Multiply(half, damping), vn), dt)));
-                conduction = Sse.Add(conduction, Sse.And(used, Sse.Multiply(conductance, Sse.Subtract(temperature, aT))));
+                Vector128<float> damping = damp * vn;
+                Vector128<float> force = (k * extension + damping) * inv;
+                Vector128<float> used = Vector128.GreaterThan(Vector128.Create(lanes), Vector128.Create(0, 1, 2, 3)).AsSingle();
+                force &= used;
+                fx += force * dx;
+                fy += force * dy;
+                fz += force * dz;
+                heat += used & (half * damping * vn * dt);
+                conduction += used & (conductance * (temperature - aT));
             }
             if (from < count) SumBonds(i, from, count, in a, soft, moving, anySoft, anySkipped, q, ref sum);
 

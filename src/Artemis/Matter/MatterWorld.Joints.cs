@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 #if NET7_0_OR_GREATER
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 #endif
 using Vector3 = System.Numerics.Vector3;
@@ -459,7 +460,11 @@ namespace Artemis.Matter
             t.Mass = t.SX = t.SY = t.SZ = t.XX = t.YY = t.ZZ = t.XY = t.XZ = t.YZ = 0;
             t.PX = t.PY = t.PZ = t.LX = t.LY = t.LZ = t.WX = t.WY = t.WZ = t.CX = t.CY = t.CZ = 0;
 #if NET7_0_OR_GREATER
-            if (Avx2.IsSupported && Settings.UseSimd) { SumBodyWide(t); return t; }
+            if (Settings.UseSimd)
+            {
+                if (Avx2.IsSupported) { SumBodyWide(t); return t; }
+                if (AdvSimd.Arm64.IsSupported) { SumBody128(t); return t; }
+            }
 #endif
             SumBody(t);
             return t;
@@ -527,6 +532,68 @@ namespace Artemis.Matter
             t.PX = momentum.GetElement(0); t.PY = momentum.GetElement(1); t.PZ = momentum.GetElement(2);
             t.LX = angular.GetElement(0); t.LY = angular.GetElement(1); t.LZ = angular.GetElement(2);
         }
+
+        // The same again for registers of two doubles (Arm64 NEON; the two shuffles also
+        // exist in SSE2, so the tests run it on x86 too). "Low" holds (x, y), "high" (z, 0).
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        private void SumBody128(Turning t)
+        {
+            var particles = _bodies[t.Body].Particles;
+            var node = _node;
+            Vector128<double> lane0 = Vector128.Create(-1L, 0L).AsDouble();
+            Vector128<double> originLow = default, originHigh = default, sLow = default, sHigh = default, squareLow = default, squareHigh = default;
+            Vector128<double> crossLow = default, crossHigh = default, momentumLow = default, momentumHigh = default, angularLow = default, angularHigh = default;
+            double mass = 0;
+            bool first = true;
+            for (int k = 0; k < particles.Count; k++)
+            {
+                int i = particles[k];
+                if (_body[i] != t.Body || !IsAwake(_state[i])) continue;
+                ref Node n = ref node[i];
+                Vector128<double> positionLow = Vector128.LoadUnsafe(ref n.X);
+                Vector128<double> positionHigh = Vector128.LoadUnsafe(ref n.Z) & lane0;
+                if (first) { originLow = positionLow; originHigh = positionHigh; t.OX = n.X; t.OY = n.Y; t.OZ = n.Z; first = false; }
+                double m = _mass[i];
+                Vector128<double> mm = Vector128.Create(m);
+                Vector128<double> rLow = positionLow - originLow, rHigh = positionHigh - originHigh;
+                Vector128<float> velocity = Vector128.LoadUnsafe(ref n.VX);
+                Vector128<double> vLow = Vector128.WidenLower(velocity), vHigh = Vector128.WidenUpper(velocity) & lane0;
+                Vector128<double> mrLow = mm * rLow, mrHigh = mm * rHigh;
+                mass += m;
+                sLow += mrLow; sHigh += mrHigh;
+                squareLow += mrLow * rLow; squareHigh += mrHigh * rHigh;
+                // (xy, xz) and (yz, 0)
+                crossLow += UnpackLow(mrLow, mrLow) * Straddle(rLow, rHigh);
+                crossHigh += (UnpackHigh(mrLow, mrLow) & lane0) * rHigh;
+                momentumLow += mm * vLow; momentumHigh += mm * vHigh;
+                // r x v: (y vz - z vy, z vx - x vz) and x vy - y vx
+                Vector128<double> turnLow = Straddle(rLow, rHigh) * UnpackLow(vHigh, vLow) - UnpackLow(rHigh, rLow) * Straddle(vLow, vHigh);
+                Vector128<double> turn = rLow * Straddle(vLow, vLow);
+                Vector128<double> turnHigh = (turn - UnpackHigh(turn, turn)) & lane0;
+                angularLow += mm * turnLow; angularHigh += mm * turnHigh;
+            }
+            t.Mass = mass;
+            t.SX = sLow.GetElement(0); t.SY = sLow.GetElement(1); t.SZ = sHigh.GetElement(0);
+            t.XX = squareLow.GetElement(0); t.YY = squareLow.GetElement(1); t.ZZ = squareHigh.GetElement(0);
+            t.XY = crossLow.GetElement(0); t.XZ = crossLow.GetElement(1); t.YZ = crossHigh.GetElement(0);
+            t.PX = momentumLow.GetElement(0); t.PY = momentumLow.GetElement(1); t.PZ = momentumHigh.GetElement(0);
+            t.LX = angularLow.GetElement(0); t.LY = angularLow.GetElement(1); t.LZ = angularHigh.GetElement(0);
+        }
+
+        // (a0, b0)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static Vector128<double> UnpackLow(Vector128<double> a, Vector128<double> b) =>
+            Sse2.IsSupported ? Sse2.UnpackLow(a, b) : AdvSimd.Arm64.ZipLow(a, b);
+
+        // (a1, b1)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static Vector128<double> UnpackHigh(Vector128<double> a, Vector128<double> b) =>
+            Sse2.IsSupported ? Sse2.UnpackHigh(a, b) : AdvSimd.Arm64.ZipHigh(a, b);
+
+        // (a1, b0)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static Vector128<double> Straddle(Vector128<double> a, Vector128<double> b) =>
+            Sse2.IsSupported ? Sse2.Shuffle(a, b, 1) : AdvSimd.ExtractVector128(a, b, 1);
 #endif
 
         // Moment of inertia and angular speed about an axis through the pivot,

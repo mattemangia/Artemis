@@ -129,7 +129,7 @@ namespace Artemis.Matter
             _chunks = new Chunk[chunkCount];
             AllocateGrid();
 
-            int threads = settings.Threads > 0 ? settings.Threads : Environment.ProcessorCount;
+            int threads = settings.Threads > 0 ? settings.Threads : DefaultThreads;
             _workers = new MatterWorkers(Math.Max(0, threads - 1));
             _stepChunk = StepChunk;
             _neighbourChunk = NeighbourChunk;
