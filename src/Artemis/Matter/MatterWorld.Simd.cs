@@ -6,8 +6,8 @@ using System.Runtime.Intrinsics.X86;
 namespace Artemis.Matter
 {
     // The bond loop four at a time. A group takes this path when all four bonds are
-    // in the plain elastic range and share a material; anything else goes through
-    // the scalar loop. Both paths round each bond identically, so the two ends of a
+    // in the plain elastic range, whatever their materials; anything else goes
+    // through the scalar loop. Both paths round each bond identically, so the two ends of a
     // bond never disagree on whether it has yielded.
     public sealed partial class MatterWorld
     {
@@ -26,13 +26,15 @@ namespace Artemis.Matter
             var softness = _soft;
             int first = i * _slots;
             int mi = mats[i];
-            ref Pair p = ref At(_pairs, mi * _used.Count + mi);
+            var pairs = _pairs;
+            int row = mi * _used.Count;
+            ref Pair p = ref At(pairs, row + mi);
 
             Vector256<double> ax = Vector256.Create(a.X), ay = Vector256.Create(a.Y), az = Vector256.Create(a.Z);
             Vector128<float> avx = Vector128.Create(a.VX), avy = Vector128.Create(a.VY), avz = Vector128.Create(a.VZ);
             Vector128<float> aT = Vector128.Create(a.T);
-            Vector128<float> k = Vector128.Create(p.K), damp = Vector128.Create(p.Damp), conductance = Vector128.Create(p.Conduction);
-            Vector128<float> limitT = Vector128.Create(p.LimitT), limitC = Vector128.Create(-p.LimitC);
+            Vector128<float> sameK = Vector128.Create(p.K), sameDamp = Vector128.Create(p.Damp), sameConductance = Vector128.Create(p.Conduction);
+            Vector128<float> sameT = Vector128.Create(p.LimitT), sameC = Vector128.Create(p.LimitC);
             Vector128<float> half = Vector128.Create(0.5f), threeHalves = Vector128.Create(1.5f), dt = Vector128.Create(_dt);
             Vector128<float> fx = default, fy = default, fz = default, heat = default, conduction = default;
 
@@ -46,12 +48,31 @@ namespace Artemis.Matter
                 ref Bond b2 = ref At(bonds, first + from + (lanes > 2 ? 2 : 1));
                 ref Bond b3 = ref At(bonds, first + from + (lanes > 3 ? 3 : lanes - 1));
                 int j0 = b0.J, j1 = b1.J, j2 = b2.J, j3 = b3.J;
-                if (mats[j0] != mi || mats[j1] != mi || mats[j2] != mi || mats[j3] != mi
-                    || anySkipped && ((state[j0] | state[j1] | state[j2] | state[j3]) & SkipBits) != 0
+                if (anySkipped && ((state[j0] | state[j1] | state[j2] | state[j3]) & SkipBits) != 0
                     || anySoft && (softness[j0] != 1f || softness[j1] != 1f || softness[j2] != 1f || softness[j3] != 1f))
                 {
                     SumBonds(i, from, from + lanes, in a, soft, moving, anySoft, anySkipped, q, ref sum);
                     continue;
+                }
+
+                // Pair constants: the same for all in a plain body, per bond in a composite one.
+                Vector128<float> k = sameK, damp = sameDamp, limitT = sameT, limitC = sameC, conductance = sameConductance;
+                int m0 = mats[j0], m1 = mats[j1], m2 = mats[j2], m3 = mats[j3];
+                if (((m0 ^ mi) | (m1 ^ mi) | (m2 ^ mi) | (m3 ^ mi)) != 0)
+                {
+                    ref Pair p0 = ref At(pairs, row + m0);
+                    ref Pair p1 = ref At(pairs, row + m1);
+                    ref Pair p2 = ref At(pairs, row + m2);
+                    ref Pair p3 = ref At(pairs, row + m3);
+                    Vector128<float> c0 = Vector128.LoadUnsafe(ref p0.K), c1 = Vector128.LoadUnsafe(ref p1.K);
+                    Vector128<float> c2 = Vector128.LoadUnsafe(ref p2.K), c3 = Vector128.LoadUnsafe(ref p3.K);
+                    Vector128<float> a0 = Sse.UnpackLow(c0, c1), a1 = Sse.UnpackHigh(c0, c1);
+                    Vector128<float> a2 = Sse.UnpackLow(c2, c3), a3 = Sse.UnpackHigh(c2, c3);
+                    k = Sse.MoveLowToHigh(a0, a2);
+                    damp = Sse.MoveHighToLow(a2, a0);
+                    limitT = Sse.MoveLowToHigh(a1, a3);
+                    limitC = Sse.MoveHighToLow(a3, a1);
+                    conductance = Vector128.Create(p0.Conduction, p1.Conduction, p2.Conduction, p3.Conduction);
                 }
 
                 ref Node n0 = ref At(node, j0);
@@ -89,7 +110,7 @@ namespace Artemis.Matter
                 Vector128<float> extension = Sse.Subtract(length, rest);
                 Vector128<float> scaled = Sse.Multiply(strength, rest);
                 Vector128<float> elastic = Sse.And(
-                    Sse.And(Sse.CompareLessThan(extension, Sse.Multiply(limitT, scaled)), Sse.CompareGreaterThan(extension, Sse.Multiply(limitC, scaled))),
+                    Sse.And(Sse.CompareLessThan(extension, Sse.Multiply(limitT, scaled)), Sse.CompareGreaterThan(extension, Sse.Subtract(Vector128<float>.Zero, Sse.Multiply(limitC, scaled)))),
                     Sse.And(Sse.CompareEqual(plastic, Vector128<float>.Zero), Sse.CompareGreaterThan(extension, Sse.Multiply(Vector128.Create(-0.2f), rest))));
                 if (Sse.MoveMask(elastic) != 0xF || Sse.MoveMask(Sse.CompareGreaterThan(length2, Vector128.Create(1e-20f))) != 0xF)
                 {

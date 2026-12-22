@@ -25,6 +25,7 @@ namespace Artemis.Matter
         {
             public MatterJoint Joint = null!;
             public Patch A = null!, B = null!;
+            public float SeenRest, SeenStiffness;
         }
 
         private readonly List<JointData> _joints = new List<JointData>();
@@ -319,15 +320,30 @@ namespace Artemis.Matter
 
         private void StepJoints(float dt)
         {
+            // Motors and torsion springs first: they turn whole bodies, whose totals are
+            // gathered once, changed per joint and written back once.
+            _driven = 0;
+            StepJoints(dt, true);
+            ApplyTurns();
+            StepJoints(dt, false);
+        }
+
+        private void StepJoints(float dt, bool drives)
+        {
             for (int k = 0; k < _joints.Count; k++)
             {
                 JointData data = _joints[k];
                 MatterJoint joint = data.Joint;
                 if (joint.Broken) continue;
+                if ((joint.Kind == MatterJointKind.Motor || joint.Kind == MatterJointKind.Torsion) != drives) continue;
                 if (!PatchIntact(data.A) || !PatchIntact(data.B)) { joint.Broken = true; continue; }
                 bool a = PatchAwake(data.A), b = PatchAwake(data.B);
+                // A torsion spring at rest under load has found its equilibrium; it wakes
+                // its bodies only when its setting is changed.
                 bool driven = joint.Kind == MatterJointKind.Motor && joint.TargetSpeed != 0
-                    || joint.Kind == MatterJointKind.Torsion && Math.Abs(joint.Angle - joint.RestAngle) > 0.01f;
+                    || joint.Kind == MatterJointKind.Torsion && (joint.RestAngle != data.SeenRest || joint.Stiffness != data.SeenStiffness);
+                data.SeenRest = joint.RestAngle;
+                data.SeenStiffness = joint.Stiffness;
                 if (!a && !b && !driven) continue;
                 foreach (int i in data.A.Index) if ((_state[i] & SleepBit) != 0 && (b && Moving(data.B) || driven)) Wake(i);
                 foreach (int i in data.B.Index) if ((_state[i] & SleepBit) != 0 && (a && Moving(data.A) || driven)) Wake(i);
@@ -405,33 +421,104 @@ namespace Artemis.Matter
             if (inertiaA > 0) Twist(data.A.Body, pivot.Point, axis, -torque * dt / inertiaA);
         }
 
-        private void Spin(int body, Vector3 pivot, Vector3 axis, out float inertia, out float speed)
+        // Totals of the awake particles of a body about a reference point, and the
+        // rigid change of velocity (dv = Turn x (position - reference) + Shift) that
+        // joints have asked for but not yet written.
+        private sealed class Turning
         {
-            double i2 = 0, l = 0;
+            public int Body;
+            public double OX, OY, OZ;
+            public double Mass, SX, SY, SZ, XX, YY, ZZ, XY, XZ, YZ, PX, PY, PZ, LX, LY, LZ;
+            public double WX, WY, WZ, CX, CY, CZ;
+            public bool Turned;
+        }
+
+        private readonly List<Turning> _turning = new List<Turning>();
+        private int _driven;
+
+        private Turning Totals(int body)
+        {
+            for (int k = 0; k < _driven; k++)
+                if (_turning[k].Body == body) return _turning[k];
+            if (_driven == _turning.Count) _turning.Add(new Turning());
+            Turning t = _turning[_driven++];
+            t.Body = body;
+            t.Turned = false;
+            t.Mass = t.SX = t.SY = t.SZ = t.XX = t.YY = t.ZZ = t.XY = t.XZ = t.YZ = 0;
+            t.PX = t.PY = t.PZ = t.LX = t.LY = t.LZ = t.WX = t.WY = t.WZ = t.CX = t.CY = t.CZ = 0;
+            bool first = true;
             foreach (int i in _bodies[body].Particles)
             {
                 if (_body[i] != body || !IsAwake(_state[i])) continue;
-                Vector3 r = Position(i) - pivot;
-                r -= axis * Vector3.Dot(r, axis);
-                i2 += _mass[i] * r.LengthSquared();
-                l += _mass[i] * Vector3.Dot(axis, Vector3.Cross(r, Velocity(i)));
+                ref Node n = ref _node[i];
+                if (first) { t.OX = n.X; t.OY = n.Y; t.OZ = n.Z; first = false; }
+                double m = _mass[i], x = n.X - t.OX, y = n.Y - t.OY, z = n.Z - t.OZ;
+                double vx = n.VX, vy = n.VY, vz = n.VZ;
+                t.Mass += m;
+                t.SX += m * x; t.SY += m * y; t.SZ += m * z;
+                t.XX += m * x * x; t.YY += m * y * y; t.ZZ += m * z * z;
+                t.XY += m * x * y; t.XZ += m * x * z; t.YZ += m * y * z;
+                t.PX += m * vx; t.PY += m * vy; t.PZ += m * vz;
+                t.LX += m * (y * vz - z * vy); t.LY += m * (z * vx - x * vz); t.LZ += m * (x * vy - y * vx);
             }
+            return t;
+        }
+
+        // Moment of inertia and angular speed about an axis through the pivot,
+        // including the turns already asked for.
+        private void Spin(int body, Vector3 pivot, Vector3 axis, out float inertia, out float speed)
+        {
+            Turning t = Totals(body);
+            double ax = axis.X, ay = axis.Y, az = axis.Z;
+            double px = pivot.X - t.OX, py = pivot.Y - t.OY, pz = pivot.Z - t.OZ;
+            double vx = t.PX + t.WY * t.SZ - t.WZ * t.SY + t.Mass * t.CX;
+            double vy = t.PY + t.WZ * t.SX - t.WX * t.SZ + t.Mass * t.CY;
+            double vz = t.PZ + t.WX * t.SY - t.WY * t.SX + t.Mass * t.CZ;
+            double trace = t.XX + t.YY + t.ZZ;
+            double lx = t.LX + trace * t.WX - (t.XX * t.WX + t.XY * t.WY + t.XZ * t.WZ) + t.SY * t.CZ - t.SZ * t.CY;
+            double ly = t.LY + trace * t.WY - (t.XY * t.WX + t.YY * t.WY + t.YZ * t.WZ) + t.SZ * t.CX - t.SX * t.CZ;
+            double lz = t.LZ + trace * t.WZ - (t.XZ * t.WX + t.YZ * t.WY + t.ZZ * t.WZ) + t.SX * t.CY - t.SY * t.CX;
+
+            double aa = ax * ax * t.XX + ay * ay * t.YY + az * az * t.ZZ + 2 * (ax * ay * t.XY + ax * az * t.XZ + ay * az * t.YZ);
+            double ap = ax * px + ay * py + az * pz;
+            double aS = ax * t.SX + ay * t.SY + az * t.SZ;
+            double i2 = trace - 2 * (px * t.SX + py * t.SY + pz * t.SZ) + t.Mass * (px * px + py * py + pz * pz)
+                - (aa - 2 * ap * aS + t.Mass * ap * ap);
+            double l = ax * (lx - (py * vz - pz * vy)) + ay * (ly - (pz * vx - px * vz)) + az * (lz - (px * vy - py * vx));
             inertia = (float)i2;
             speed = i2 > 0 ? (float)(l / i2) : 0;
         }
 
         private void Twist(int body, Vector3 pivot, Vector3 axis, float dOmega)
         {
-            Vector3 net = Vector3.Zero;
-            foreach (int i in _bodies[body].Particles)
-            {
-                if (_body[i] != body || !IsAwake(_state[i])) continue;
-                Vector3 dv = Vector3.Cross(axis * dOmega, Position(i) - pivot);
-                net += dv * _mass[i];
-                AddVelocity(i, dv);
-            }
+            Turning t = Totals(body);
+            double wx = axis.X * dOmega, wy = axis.Y * dOmega, wz = axis.Z * dOmega;
+            double px = pivot.X - t.OX, py = pivot.Y - t.OY, pz = pivot.Z - t.OZ;
+            double cx = -(wy * pz - wz * py), cy = -(wz * px - wx * pz), cz = -(wx * py - wy * px);
+            t.WX += wx; t.WY += wy; t.WZ += wz;
+            t.CX += cx; t.CY += cy; t.CZ += cz;
+            t.Turned = true;
             // A pivot away from the centre of mass needs a reaction there, taken by the support.
-            _ledger.ImpulseSupports.Add(net.X, net.Y, net.Z);
+            _ledger.ImpulseSupports.Add(wy * t.SZ - wz * t.SY + t.Mass * cx, wz * t.SX - wx * t.SZ + t.Mass * cy,
+                _dim == 3 ? wx * t.SY - wy * t.SX + t.Mass * cz : 0);
+        }
+
+        private void ApplyTurns()
+        {
+            for (int k = 0; k < _driven; k++)
+            {
+                Turning t = _turning[k];
+                if (!t.Turned) continue;
+                float wx = (float)t.WX, wy = (float)t.WY, wz = (float)t.WZ;
+                foreach (int i in _bodies[t.Body].Particles)
+                {
+                    if (_body[i] != t.Body || !IsAwake(_state[i])) continue;
+                    ref Node n = ref _node[i];
+                    float x = (float)(n.X - t.OX), y = (float)(n.Y - t.OY), z = (float)(n.Z - t.OZ);
+                    AddVelocity(i, new Vector3(wy * z - wz * y + (float)t.CX, wz * x - wx * z + (float)t.CY, wx * y - wy * x + (float)t.CZ));
+                }
+            }
+            _driven = 0;
         }
     }
 }

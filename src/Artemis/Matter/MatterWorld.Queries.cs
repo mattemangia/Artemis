@@ -319,6 +319,8 @@ namespace Artemis.Matter
                 },
                 A = Copy(d.A),
                 B = Copy(d.B),
+                SeenRest = d.SeenRest,
+                SeenStiffness = d.SeenStiffness,
             };
         }
 

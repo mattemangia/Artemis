@@ -23,9 +23,11 @@ namespace Artemis.Matter
 
         private struct Pair
         {
+            // The first four are read together by the vector bond loop.
             public float K;                       // bond stiffness
             public float Damp;                    // bond damping, N s/m
-            public float Yield, Ultimate, Ductility, LimitT, LimitC, InvCf, Rate, Softening;
+            public float LimitT, LimitC;
+            public float Yield, Ultimate, Ductility, InvCf, Rate, Softening;
             public float ContactK, ContactDamp, Friction, Cohesion, Conduction, Viscous;
         }
 

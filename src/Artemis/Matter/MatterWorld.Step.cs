@@ -73,8 +73,8 @@ namespace Artemis.Matter
         }
 
         // Waking a thread only pays when there is enough for it to do.
-        // A 2D particle costs about half as much as a 3D one.
-        private int Helpers => _awakeCount / (_dim == 2 ? 12000 : 4000) - 1;
+        // Below this many per thread a busy machine loses more than a free one gains.
+        private int Helpers => _awakeCount / 4000 - 1;
 
         private void Step(float dt)
         {
@@ -424,14 +424,14 @@ namespace Artemis.Matter
 
                 float ox = vx, oy = vy, oz = vz;
                 bool outside = false;
-                if (ny < bmin.Y + half) Boundary((solid & MatterBounds.MinY) != 0, bmin.Y, bmin.Y + half, 1f, ref ny, ref vy, ref vx, ref vz, mu, mi, ref outside);
-                else if (ny > bmax.Y - half) Boundary((solid & MatterBounds.MaxY) != 0, bmax.Y, bmax.Y - half, -1f, ref ny, ref vy, ref vx, ref vz, mu, mi, ref outside);
-                if (nx < bmin.X + half) Boundary((solid & MatterBounds.MinX) != 0, bmin.X, bmin.X + half, 1f, ref nx, ref vx, ref vy, ref vz, mu, mi, ref outside);
-                else if (nx > bmax.X - half) Boundary((solid & MatterBounds.MaxX) != 0, bmax.X, bmax.X - half, -1f, ref nx, ref vx, ref vy, ref vz, mu, mi, ref outside);
+                if (ny < bmin.Y + half) Boundary((solid & MatterBounds.MinY) != 0, bmin.Y, bmin.Y + half, 1f, ref ny, ref vy, ref vx, ref vz, mu, mi, a.VY, ref outside);
+                else if (ny > bmax.Y - half) Boundary((solid & MatterBounds.MaxY) != 0, bmax.Y, bmax.Y - half, -1f, ref ny, ref vy, ref vx, ref vz, mu, mi, a.VY, ref outside);
+                if (nx < bmin.X + half) Boundary((solid & MatterBounds.MinX) != 0, bmin.X, bmin.X + half, 1f, ref nx, ref vx, ref vy, ref vz, mu, mi, a.VX, ref outside);
+                else if (nx > bmax.X - half) Boundary((solid & MatterBounds.MaxX) != 0, bmax.X, bmax.X - half, -1f, ref nx, ref vx, ref vy, ref vz, mu, mi, a.VX, ref outside);
                 if (_dim == 3)
                 {
-                    if (nz < bmin.Z + half) Boundary((solid & MatterBounds.MinZ) != 0, bmin.Z, bmin.Z + half, 1f, ref nz, ref vz, ref vx, ref vy, mu, mi, ref outside);
-                    else if (nz > bmax.Z - half) Boundary((solid & MatterBounds.MaxZ) != 0, bmax.Z, bmax.Z - half, -1f, ref nz, ref vz, ref vx, ref vy, mu, mi, ref outside);
+                    if (nz < bmin.Z + half) Boundary((solid & MatterBounds.MinZ) != 0, bmin.Z, bmin.Z + half, 1f, ref nz, ref vz, ref vx, ref vy, mu, mi, a.VZ, ref outside);
+                    else if (nz > bmax.Z - half) Boundary((solid & MatterBounds.MaxZ) != 0, bmax.Z, bmax.Z - half, -1f, ref nz, ref vz, ref vx, ref vy, mu, mi, a.VZ, ref outside);
                 }
                 else
                 {
@@ -575,7 +575,7 @@ namespace Artemis.Matter
         }
 
         private void Boundary(bool solid, float plane, float limit, float sign, ref double x, ref float vn, ref float t1, ref float t2,
-            float friction, int material, ref bool outside)
+            float friction, int material, float arrival, ref bool outside)
         {
             if (!solid)
             {
@@ -585,7 +585,9 @@ namespace Artemis.Matter
             x = limit;
             float into = vn * sign;
             if (into >= 0) return;
-            float bounce = into < -0.5f ? _info[material].Restitution : 0f;
+            // Only a particle that arrived fast bounces. Force pressing it into the wall
+            // during this substep must not: a squeezed particle would hop for ever.
+            float bounce = arrival * sign < -0.5f ? _info[material].Restitution : 0f;
             float impulse = -into * (1 + bounce);
             vn = -into * bounce * sign;
             float slide = MathF.Sqrt(t1 * t1 + t2 * t2);

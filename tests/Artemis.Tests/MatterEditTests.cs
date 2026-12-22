@@ -294,6 +294,38 @@ public class MatterTransformAndGlassTests
         Assert.Equal(mass, w.TotalMass(), 6);
     }
 
+    [Fact]
+    public void ParticlePressedHardIntoTheFloor_RestsInsteadOfHopping()
+    {
+        // Gravity so strong that one substep of it alone exceeds the bounce speed.
+        using var w = World(2);
+        w.Settings.Gravity = new Vector3(0, -20000, 0);
+        w.AddLoose(new[] { new Vector3(0, 0.02f, 0) }, M("rubber"), Vector3.Zero);
+        for (int i = 0; i < 50; i++)
+        {
+            w.Advance(1f, 1);
+            Assert.Equal(0f, w.VY[0]);
+        }
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Simd_MatchesTheScalarSolverInACompositeBody(int dim)
+    {
+        float[] Positions(bool simd)
+        {
+            using var w = World(dim);
+            w.Settings.UseSimd = simd;
+            w.AddBody(new BoxShape(0.5f, 0.3f, 0.3f), p => M((int)MathF.Floor(p.X / 0.08f) % 2 == 0 ? "steel_mild" : "oak"),
+                new Vector3(0, 0.3f, 0), Quaternion.Identity, new Vector3(0, -3, 0));
+            Run(w, 0.02f);
+            return w.X.ToArray().Concat(w.Y.ToArray()).ToArray();
+        }
+        float[] a = Positions(true), b = Positions(false);
+        for (int i = 0; i < a.Length; i++) Assert.InRange(a[i] - b[i], -2e-4f, 2e-4f);
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(3)]
@@ -314,6 +346,30 @@ public class MatterTransformAndGlassTests
 
 public class MatterStructureTests
 {
+    [Fact]
+    public void LoadedTorsionSpring_LetsItsBodySleep()
+    {
+        using var w = new MatterWorld(new MatterWorldSettings { Dimensions = 2, Spacing = 0.04f, SoundSpeedLimit = 150, Capacity = 4000 });
+        int post = w.AddBody(new BoxShape(0.2f, 1f), MatterMaterials.ById("steel_mild"), new Vector3(0, 0.52f, 0), Quaternion.Identity, Vector3.Zero, anchored: true);
+        int arm = w.AddBody(new BoxShape(0.5f, 0.08f), MatterMaterials.ById("oak"), new Vector3(0.36f, 0.9f, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddPin(post, arm, new Vector3(0.13f, 0.9f, 0));
+        w.AddTorsionSpring(post, arm, new Vector3(0.13f, 0.9f, 0), Vector3.UnitZ, 60f, 5f, 0f);
+        while (w.Time < 0.3f - 1e-3f) w.Advance(0.3f - w.Time, 4000);
+        MatterSnapshot snapshot = w.Save();
+        float[] Later()
+        {
+            for (int i = 0; i < 400; i++) w.Advance(1f, 1);
+            return w.Y.ToArray();
+        }
+        float[] first = Later();
+        w.Restore(snapshot);
+        Assert.Equal(first, Later());
+        while (w.Time < 6f - 1e-3f) w.Advance(6f - w.Time, 4000);
+        MatterJoint spring = w.Joints[1];
+        Assert.True(Math.Abs(spring.Angle) > 0.01f, $"not loaded: {spring.Angle}");
+        Assert.Equal(0, w.AwakeCount);
+    }
+
     [Fact]
     public void SuggestedSoundSpeed_HoldsAHouseUp()
     {
