@@ -177,6 +177,9 @@ namespace Artemis.Planetary.Surface
             double global = 0.1 * energy / SurfaceArea;
             double air = 1000 * _globals.SurfacePressure / Math.Max(0.01, Environment.Gravity) * 0.1;
             bool burns = PartialPressure(PlanetGas.O2) > 1.4e4;
+            // Clausius-Clapeyron, inverted for the pressure before the impact.
+            double boiling = 1 / (1 / 373.15 - 461.5 / 2.35e6 * Math.Log(Math.Max(611, _globals.SurfacePressure) / 101325));
+            boiling = Math.Max(273.15, Math.Min(PlanetPhysics.WaterCritical, boiling > 0 ? boiling : PlanetPhysics.WaterCritical));
 
             for (int k = 0; k < _n; k++)
             {
@@ -192,6 +195,25 @@ namespace Artemis.Planetary.Surface
                     _ice[k] -= melted;
                     _water[k] += melted;
                     heat -= melted * PlanetPhysics.LatentFusion * PlanetPhysics.WaterDensity;
+                }
+                // Water warms to its boiling point and then turns to steam; only what is left heats the bare floor.
+                if (_water[k] > 0.01 && _theta[k] + heat / cap > boiling)
+                {
+                    double mixed = air + Math.Min(_water[k], 50) * 4.19e6;
+                    double warming = Math.Max(0, boiling - _theta[k]) * mixed;
+                    if (heat <= warming)
+                    {
+                        _theta[k] += (float)(heat / mixed);
+                        continue;
+                    }
+                    heat -= warming;
+                    double steam = Math.Min(_water[k], heat / (PlanetPhysics.LatentVaporisation * PlanetPhysics.WaterDensity));
+                    _water[k] -= steam;
+                    _gas[(int)PlanetGas.H2O] += steam * PlanetPhysics.WaterDensity * _rowArea[k / Width];
+                    heat = Math.Max(0, heat - steam * PlanetPhysics.LatentVaporisation * PlanetPhysics.WaterDensity);
+                    _theta[k] = (float)Math.Max(_theta[k], boiling);
+                    if (_water[k] > 0.01) continue;
+                    cap = 1e6 + air;
                 }
                 double t = _theta[k] + heat / cap;
                 if (t > PlanetPhysics.RockMeltingPoint)
