@@ -47,6 +47,7 @@ A high-performance, multi-threaded physics engine for C# with GPU acceleration, 
 - [Advanced Topics](#advanced-topics)
 - [Slope Stability](#slope-stability)
 - [API Reference](#api-reference)
+- [Planetary systems and impacts](#planetary-systems-and-impacts)
 - [Testing](#testing)
 - [Citation](#citation)
 - [Author](#author)
@@ -2235,6 +2236,67 @@ Console.WriteLine(particles.GpuBackendInfo);
 ```
 
 ---
+
+## Planetary systems and impacts
+
+Namespace `Artemis.Planetary`, SI units, XY = ecliptic, +Z = north.
+
+### N-body system
+
+```csharp
+var sys = PlanetaryPresets.SolarSystem(moons: true, asteroids: 20000, kuiper: 2000);
+sys.ImpactParticles = 12000;                       // particle budget of a collision
+double done = sys.Advance(Kepler.Day, maxSubSteps: 2000);
+var earth = sys.Find("earth")!;
+earth.SetMass(2 * earth.Mass);                     // radius or density follows earth.Lock
+sys.Add(new CelestialBody { Name = "Rogue", Mass = 6e23, Radius = 3.4e6,
+    Position = earth.Position + new Vector3D(8e7, 0, 0), Velocity = earth.Velocity - new Vector3D(9000, 0, 0) });
+foreach (var e in sys.DrainEvents()) { /* Crater, GiantImpact, RocheDisruption, ClusterSettled, Supernova, ... */ }
+foreach (var cluster in sys.Clusters) { /* render cluster.Simulation: Origin + (X, Y, Z) */ }
+var snapshot = sys.Save(); sys.Restore(snapshot);
+```
+
+* Leapfrog with adaptive step; moons drift on exact Kepler orbits around their primary and receive perturbation kicks.
+* Belts, rings and debris are particles (`ParticleX/Y/Z`, `ParticleGroup`, `ParticleMass`): attracted, not attracting.
+* Small impactors leave craters (Collins et al. 2005 scaling) and eject particles. Comparable bodies become a
+  particle cluster inside the running system, feel the tides of the others and settle back into bodies.
+  Bodies inside a Roche limit are turned into particles the same way.
+* Mass is never destroyed: `TotalMass()` counts bodies, clusters, particles, `EscapedMass` and `EvaporatedMass`.
+* A 0-D climate per body: stellar irradiation, black body cooling, greenhouse, core heat flux, tidal heating,
+  boiling, evaporation and `State` factors (Frozen, Temperate, OceansBoiling, AtmosphereStripped, Molten, Vaporising).
+* Stars: mass-luminosity-radius-temperature relations, life stages (accelerated by `StellarTimeScale` or set with
+  `ChangeStage`), planetary nebula, supernova, engulfment, Roche lobe mass transfer.
+* Fast spin flattens a body (`Oblateness`) and sheds its equator beyond `BreakUpPeriod`.
+* A detailed surface model attaches to `CelestialBody.SurfaceModel`, reads `Light`, `CoreHeatFlux`,
+  `TidalHeating`, gravity and spin, and writes back through `OverrideSurface`.
+
+### Particle impacts
+
+```csharp
+var (target, impactor) = PlanetaryPresets.Theia(speedFactor: 1.05, angleDegrees: 45);
+var sim = PlanetaryImpactSimulation.FromBodies(target, impactor, particleBudget: 20000, dimensions: 3);
+sim.Advance(60, maxSubSteps: 4);                   // returns the time really simulated
+sim.AddBody(someAsteroid, particles: 200);         // while running
+sim.ApplyImpulse(point, radius, impulse);          // also SetPull, Heat, Save/Restore
+ImpactOutcome outcome = sim.AnalyzeDebris();
+List<CelestialBody> remnants = sim.ToCelestialBodies();
+// Rendering spans: X, Y, Z, VX, VY, VZ, Temperature, Density, SmoothingRadius, Layer, Body.
+// Colours: PlanetMaterials.Get((PlanetLayer)layer).Color and PlanetMaterials.ThermalColor(kelvin).
+```
+
+SPH-like solver: volume based density (no spurious pressure at layer boundaries), Tait equation of state with a
+thermal term, artificial viscosity heating, Barnes-Hut self gravity (`BarnesHutTree`, reusable on its own),
+hydrostatic initial bodies with iron core, mantle, crust, water/ice, gas and stellar plasma layers.
+
+### Simplifications
+
+* The equation of state is not Tillotson/ANEOS: no phase changes; temperatures after strong shocks are indicative.
+* 2D bodies are discs with 3D (1/r^2) gravity.
+* Debris particles of the system do not attract; a disk left after a cluster settles cannot grow a moon.
+  Keep the cluster longer (`ImpactCluster.MaximumAge`) to watch moonlets form.
+* The stand-in body of a cluster is driven by its particles: edits of its mass or radius are overwritten.
+* Climate, stellar evolution, tides and mass transfer are order of magnitude models.
+* Building a body relaxes it first, so a collision with many particles pauses for a moment when it starts.
 
 ## Testing
 

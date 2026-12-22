@@ -1,0 +1,718 @@
+using System;
+using System.Collections.Generic;
+using Artemis.Core;
+
+namespace Artemis.Planetary
+{
+    /// <summary>What a <see cref="PlanetarySystem"/> does when two comparable bodies collide.</summary>
+    public enum GiantImpactBehavior
+    {
+        /// <summary>Turn them into particles inside the running system (<see cref="PlanetarySystem.Clusters"/>).</summary>
+        Simulate,
+        /// <summary>Merge immediately, conserving mass, momentum and spin.</summary>
+        Merge,
+        /// <summary>Raise the event and stop advancing until <see cref="PlanetarySystem.ResolveImpact"/> or <see cref="PlanetarySystem.Merge"/>.</summary>
+        Pause,
+    }
+
+    /// <summary>
+    /// N-body system in SI doubles. Free bodies use a leapfrog with adaptive step; satellites are
+    /// integrated around their primary with an exact Kepler drift plus perturbation kicks, so
+    /// short period moons stay stable with large steps. Small particles (belts, rings, debris)
+    /// orbit a host and feel the massive bodies. Mass is never destroyed: it moves between
+    /// bodies, particles and the escaped/evaporated ledger.
+    /// </summary>
+    public sealed partial class PlanetarySystem
+    {
+        private readonly List<CelestialBody> _bodies = new();
+        private readonly List<PlanetaryEvent> _events = new();
+        private readonly List<PlanetaryEvent> _pending = new();
+
+        /// <summary>Massive bodies (cluster stand-ins have <see cref="CelestialBody.IsCluster"/>).</summary>
+        public IReadOnlyList<CelestialBody> Bodies => _bodies;
+        /// <summary>Simulated time in seconds.</summary>
+        public double Time { get; private set; }
+        /// <summary>Largest integration step in seconds.</summary>
+        public double MaxStep { get; set; } = Kepler.Day;
+        /// <summary>Step as a fraction of the shortest pair time scale.</summary>
+        public double Accuracy { get; set; } = 0.06;
+        /// <summary>Smaller/larger mass ratio above which a collision is a giant impact.</summary>
+        public double GiantImpactMassRatio { get; set; } = 0.005;
+        /// <summary>Reaction to giant impacts.</summary>
+        public GiantImpactBehavior ImpactBehavior { get; set; } = GiantImpactBehavior.Simulate;
+        /// <summary>Seconds between trail samples (0 disables trails).</summary>
+        public double TrailInterval { get; set; } = 2 * Kepler.Day;
+        /// <summary>Maximum trail samples per body.</summary>
+        public int TrailLength { get; set; } = 200;
+        /// <summary>True while a giant impact waits to be resolved (Pause behaviour).</summary>
+        public bool HasPendingImpact => _pending.Count > 0;
+        private double _nextTrail;
+
+        /// <summary>Returns and clears the events raised since the last call.</summary>
+        public List<PlanetaryEvent> DrainEvents()
+        {
+            var r = new List<PlanetaryEvent>(_events);
+            _events.Clear();
+            return r;
+        }
+
+        /// <summary>Finds a body by id (case insensitive).</summary>
+        public CelestialBody? Find(string id)
+        {
+            foreach (var b in _bodies) if (string.Equals(b.Id, id, StringComparison.OrdinalIgnoreCase)) return b;
+            return null;
+        }
+
+        /// <summary>
+        /// Adds a body (also while running). With <paramref name="detectPrimary"/> a body bound inside
+        /// the Hill sphere of a planet becomes its satellite.
+        /// </summary>
+        public CelestialBody Add(CelestialBody body, bool detectPrimary = true)
+        {
+            if (string.IsNullOrEmpty(body.Id)) body.Id = body.Name.ToLowerInvariant();
+            string id = body.Id;
+            for (int k = 2; Find(body.Id) != null; k++) body.Id = id + "-" + k;
+            _bodies.Add(body);
+            if (detectPrimary && body.Primary == null) body.Primary = FindPrimary(body);
+            UpdateLight(body);
+            return body;
+        }
+
+        /// <summary>User deletion: removes a body and its cluster; satellites and particles are released.</summary>
+        public bool Remove(CelestialBody body)
+        {
+            _clusters.RemoveAll(c => c.Proxy == body);
+            return Detach(body, null);
+        }
+
+        private bool Detach(CelestialBody body, CelestialBody? into)
+        {
+            if (!_bodies.Contains(body)) return false;
+            RehostParticles(body, into);
+            _bodies.Remove(body);
+            foreach (var b in _bodies) if (b.Primary == body) b.Primary = b == into ? null : into;
+            body.Primary = null;
+            return true;
+        }
+
+        /// <summary>Most massive body, the reference for Hill spheres.</summary>
+        public CelestialBody? Central
+        {
+            get
+            {
+                CelestialBody? c = null;
+                foreach (var b in _bodies) if (c == null || b.Mass > c.Mass) c = b;
+                return c;
+            }
+        }
+
+        /// <summary>Radius of the Hill sphere of a body with respect to the central one.</summary>
+        public double HillRadius(CelestialBody body)
+        {
+            var c = Central;
+            if (c == null || c == body) return double.PositiveInfinity;
+            double d = (body.Position - c.Position).Magnitude;
+            return d * Math.Pow(body.Mass / (3 * c.Mass), 1.0 / 3.0);
+        }
+
+        private CelestialBody? FindPrimary(CelestialBody body)
+        {
+            var central = Central;
+            CelestialBody? best = null;
+            double bestDistance = double.MaxValue;
+            foreach (var s in _bodies) if (s.Primary == body) return null;
+            foreach (var p in _bodies)
+            {
+                if (p == body || p == central || p.Primary != null || p.IsCluster || body.IsCluster || p.Mass < 8 * body.Mass) continue;
+                var r = body.Position - p.Position;
+                double d = r.Magnitude;
+                if (d > 0.5 * HillRadius(p) || d >= bestDistance) continue;
+                var v = body.Velocity - p.Velocity;
+                if (v.MagnitudeSquared / 2 - Kepler.G * (p.Mass + body.Mass) / d >= 0) continue;
+                best = p;
+                bestDistance = d;
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// Advances by up to <paramref name="seconds"/> using at most <paramref name="maxSubSteps"/>
+        /// steps and returns the time really simulated. Active particle clusters limit the step, so
+        /// less time than asked may be returned while a collision is in progress.
+        /// </summary>
+        public double Advance(double seconds, int maxSubSteps = 2000)
+        {
+            double done = 0;
+            int budget = maxSubSteps;
+            while (budget > 0 && done < seconds && _pending.Count == 0)
+            {
+                double remaining = seconds - done;
+                double dt = SuggestedStep();
+                if (dt >= remaining) dt = remaining;
+                else if (2 * dt > remaining) dt = remaining / 2;
+                int cost = 1;
+                if (_clusters.Count > 0) dt = ClusterStep(dt, budget, out cost);
+                Step(dt);
+                done += dt;
+                budget -= cost;
+                if (remaining == dt) break;
+            }
+            FlushParticles();
+            return done;
+        }
+
+        private double SuggestedStep()
+        {
+            double dt = MaxStep;
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                var a = _bodies[i];
+                if (a.Primary != null) continue;
+                for (int j = i + 1; j < _bodies.Count; j++)
+                {
+                    var b = _bodies[j];
+                    if (b.Primary != null) continue;
+                    var r = b.Position - a.Position;
+                    double d = Math.Max(r.Magnitude, 0.5 * (a.Radius + b.Radius));
+                    double t = Accuracy * Math.Sqrt(d * d * d / (Kepler.G * (a.Mass + b.Mass) + 1e-30));
+                    double speed = (b.Velocity - a.Velocity).Magnitude;
+                    // Only pairs heavy enough to deflect each other need resolving.
+                    if (speed > 0 && speed * speed * d < 200 * Kepler.G * (a.Mass + b.Mass))
+                        t = Math.Min(t, 0.1 * d / speed);
+                    // Do not jump over the start of a collision.
+                    double closing = -Vector3D.Dot(r, b.Velocity - a.Velocity) / Math.Max(r.Magnitude, 1);
+                    double gap = r.Magnitude - 1.3 * (a.Radius + b.Radius);
+                    if (ImpactBehavior == GiantImpactBehavior.Simulate && closing > 0 && gap < closing * t)
+                        t = Math.Min(t, Math.Max(gap, 0.05 * (a.Radius + b.Radius)) / closing);
+                    if (t < dt) dt = t;
+                }
+            }
+            return Math.Max(dt, 0.5);
+        }
+
+        // Scratch state of one step.
+        private readonly List<CelestialBody> _roots = new();
+        private Vector3D[] _x = new Vector3D[16], _v = new Vector3D[16], _old = new Vector3D[16];
+        private double[] _mass = new double[16];
+        private readonly List<CelestialBody> _sats = new();
+        private Vector3D[] _r = new Vector3D[16], _u = new Vector3D[16], _k = new Vector3D[16];
+
+        private void Step(double dt)
+        {
+            _roots.Clear();
+            foreach (var b in _bodies) if (b.Primary == null) _roots.Add(b);
+            int n = _roots.Count;
+            if (n > _x.Length)
+            {
+                int cap = n * 2;
+                _x = new Vector3D[cap]; _v = new Vector3D[cap]; _old = new Vector3D[cap]; _mass = new double[cap];
+            }
+
+            // Barycentres of the planet-moon systems.
+            for (int i = 0; i < n; i++)
+            {
+                var p = _roots[i];
+                double m = p.Mass;
+                Vector3D mx = p.Position * p.Mass, mv = p.Velocity * p.Mass;
+                foreach (var s in _bodies)
+                {
+                    if (s.Primary != p) continue;
+                    m += s.Mass; mx += s.Position * s.Mass; mv += s.Velocity * s.Mass;
+                }
+                _mass[i] = m;
+                _x[i] = m > 0 ? mx / m : p.Position;
+                _v[i] = m > 0 ? mv / m : p.Velocity;
+            }
+
+            KickRoots(n, 0.5 * dt);
+            for (int i = 0; i < n; i++) { _old[i] = _x[i]; _x[i] += _v[i] * dt; }
+
+            // Satellite systems, sub-stepped, with the other systems interpolated.
+            for (int i = 0; i < n; i++) IntegrateSatellites(i, n, dt);
+
+            KickRoots(n, 0.5 * dt);
+            for (int i = 0; i < n; i++) PlaceSystem(i);
+
+            Time += dt;
+            SyncClusters(dt);
+            UpdateBodies(dt);
+            DetectCollisions(dt);
+            AccumulateParticles(dt);
+        }
+
+        private void KickRoots(int n, double dt)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                for (int j = i + 1; j < n; j++)
+                {
+                    var d = _x[j] - _x[i];
+                    double r2 = d.MagnitudeSquared;
+                    double soft = _roots[i].Radius + _roots[j].Radius;
+                    double inv = 1 / Math.Sqrt(Math.Max(r2, 0.25 * soft * soft) + 1);
+                    var f = d * (Kepler.G * inv * inv * inv * dt);
+                    _v[i] += f * _mass[j];
+                    _v[j] -= f * _mass[i];
+                }
+            }
+        }
+
+        private static Vector3D Pull(Vector3D from, Vector3D to, double mass)
+        {
+            var d = to - from;
+            double r2 = d.MagnitudeSquared + 1;
+            return d * (Kepler.G * mass / (r2 * Math.Sqrt(r2)));
+        }
+
+        private void IntegrateSatellites(int root, int n, double dt)
+        {
+            var p = _roots[root];
+            _sats.Clear();
+            foreach (var s in _bodies) if (s.Primary == p) _sats.Add(s);
+            int m = _sats.Count;
+            if (m == 0) return;
+            if (m > _r.Length) { _r = new Vector3D[m * 2]; _u = new Vector3D[m * 2]; _k = new Vector3D[m * 2]; }
+
+            double sub = dt;
+            for (int k = 0; k < m; k++)
+            {
+                _r[k] = _sats[k].Position - p.Position;
+                _u[k] = _sats[k].Velocity - p.Velocity;
+                double mu = Kepler.G * (p.Mass + _sats[k].Mass);
+                double d = _r[k].Magnitude;
+                sub = Math.Min(sub, 2 * Math.PI * Math.Sqrt(d * d * d / mu) / 16);
+            }
+            int steps = (int)Math.Min(Math.Ceiling(dt / Math.Max(sub, 60)), 4000);
+            double h = dt / steps;
+
+            KickSatellites(root, n, m, 0, 0.5 * h);
+            for (int step = 1; step <= steps; step++)
+            {
+                for (int k = 0; k < m; k++)
+                    Kepler.Propagate(Kepler.G * (p.Mass + _sats[k].Mass), ref _r[k], ref _u[k], h);
+                KickSatellites(root, n, m, (double)step / steps, step == steps ? 0.5 * h : h);
+
+                for (int k = 0; k < m; k++)
+                {
+                    var s = _sats[k];
+                    double radii = p.Radius + s.Radius;
+                    double rm = _r[k].Magnitude;
+                    bool outward = Vector3D.Dot(_r[k], _u[k]) > 0;
+                    if (rm < radii || (outward && rm < 2 * radii && Kepler.Periapsis(Kepler.G * (p.Mass + s.Mass), _r[k], _u[k]) < radii))
+                        s.TidalContact = true;
+                }
+            }
+            // Stored relative; PlaceSystem makes them absolute.
+            for (int k = 0; k < m; k++) { _sats[k].Position = _r[k]; _sats[k].Velocity = _u[k]; }
+        }
+
+        private void KickSatellites(int root, int n, int m, double fraction, double h)
+        {
+            var bary = _old[root] + (_x[root] - _old[root]) * fraction;
+            var offset = Vector3D.Zero;
+            double total = _roots[root].Mass;
+            for (int k = 0; k < m; k++) { offset += _r[k] * _sats[k].Mass; total += _sats[k].Mass; }
+            var primary = bary - offset / total;
+
+            var onPrimary = Vector3D.Zero;
+            for (int j = 0; j < n; j++)
+                if (j != root) onPrimary += Pull(primary, _old[j] + (_x[j] - _old[j]) * fraction, _mass[j]);
+
+            for (int k = 0; k < m; k++)
+            {
+                var pos = primary + _r[k];
+                var a = -onPrimary;
+                for (int j = 0; j < n; j++)
+                    if (j != root) a += Pull(pos, _old[j] + (_x[j] - _old[j]) * fraction, _mass[j]);
+                for (int o = 0; o < m; o++)
+                {
+                    if (o == k) continue;
+                    a += Pull(_r[k], _r[o], _sats[o].Mass) - Pull(Vector3D.Zero, _r[o], _sats[o].Mass);
+                }
+                _k[k] = a;
+            }
+            for (int k = 0; k < m; k++) _u[k] += _k[k] * h;
+        }
+
+        private void PlaceSystem(int root)
+        {
+            var p = _roots[root];
+            double total = p.Mass;
+            Vector3D off = Vector3D.Zero, offV = Vector3D.Zero;
+            foreach (var s in _bodies)
+            {
+                if (s.Primary != p) continue;
+                total += s.Mass; off += s.Position * s.Mass; offV += s.Velocity * s.Mass;
+            }
+            if (total <= 0) { p.Position = _x[root]; p.Velocity = _v[root]; return; }
+            p.Position = _x[root] - off / total;
+            p.Velocity = _v[root] - offV / total;
+            foreach (var s in _bodies)
+            {
+                if (s.Primary != p) continue;
+                s.Position += p.Position;
+                s.Velocity += p.Velocity;
+            }
+        }
+
+        private readonly List<CelestialBody> _iteration = new();
+
+        private void UpdateBodies(double dt)
+        {
+            bool trail = TrailInterval > 0 && Time >= _nextTrail;
+            if (trail) _nextTrail = Time + TrailInterval;
+            _iteration.Clear();
+            _iteration.AddRange(_bodies);
+            var central = Central;
+            foreach (var b in _iteration)
+            {
+                if (!_bodies.Contains(b)) continue;
+                if (b.SpinPeriod != 0) b.SpinAngle = Math.IEEERemainder(b.SpinAngle + 2 * Math.PI * dt / b.SpinPeriod, 2 * Math.PI);
+                for (int i = 0; i < b.Craters.Count; i++)
+                {
+                    b.Craters[i].Age += dt;
+                    b.Craters[i].Heat *= Math.Exp(-dt / (20 * Kepler.Day));
+                }
+                if (trail)
+                {
+                    b.Trail.Add(b.Position);
+                    if (b.Trail.Count > TrailLength) b.Trail.RemoveRange(0, b.Trail.Count - TrailLength);
+                }
+                if (b.Primary != null)
+                {
+                    // Release satellites that left the Hill sphere.
+                    if ((b.Position - b.Primary.Position).Magnitude > HillRadius(b.Primary)) b.Primary = null;
+                }
+                else if (b != central) b.Primary = FindPrimary(b);
+                if (b.IsCluster) continue;
+                CheckRoche(b);
+                if (!_bodies.Contains(b)) continue;
+                UpdatePhysics(b, dt);
+            }
+        }
+
+        private void CheckRoche(CelestialBody b)
+        {
+            // Small bodies are held by their own strength, not by gravity.
+            if (b.Radius < 2e5 || b.Kind == BodyKind.BlackHole) { b.TidalDisruption = false; return; }
+            CelestialBody? by = null;
+            foreach (var o in _bodies)
+            {
+                if (o == b || o.IsCluster || o.Mass < 10 * b.Mass) continue;
+                // A black hole disrupts inside the tidal radius of its mass, far outside its horizon.
+                double limit = o.Kind == BodyKind.BlackHole || o.Stage == StellarStage.NeutronStar
+                    ? 1.6 * b.Radius * Math.Pow(o.Mass / b.Mass, 1.0 / 3.0)
+                    : 0.8 * Kepler.RocheLimit(o.Radius, o.Density, b.Density);
+                if ((b.Position - o.Position).MagnitudeSquared < limit * limit) { by = o; break; }
+            }
+            bool was = b.TidalDisruption;
+            b.TidalDisruption = by != null;
+            if (by == null || was) return;
+            _events.Add(new PlanetaryEvent
+            {
+                Kind = PlanetaryEventKind.RocheDisruption, Time = Time, Target = by, Impactor = b.Clone(),
+                Position = b.Position, RelativeSpeed = (b.Velocity - by.Velocity).Magnitude,
+            });
+            if (ImpactBehavior == GiantImpactBehavior.Simulate && b.Kind != BodyKind.Star) StartCluster(b, null);
+        }
+
+        private void DetectCollisions(double dt)
+        {
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                for (int j = i + 1; j < _bodies.Count; j++)
+                {
+                    var a = _bodies[i];
+                    var b = _bodies[j];
+                    var r = b.Position - a.Position;
+                    var v = b.Velocity - a.Velocity;
+                    double radii = a.Radius + b.Radius;
+                    bool satellitePair = (a.Primary == b && a.TidalContact) || (b.Primary == a && b.TidalContact);
+                    double v2 = v.MagnitudeSquared;
+                    bool hit;
+                    if (a.IsCluster || b.IsCluster)
+                        hit = r.MagnitudeSquared < 1.21 * radii * radii;
+                    else
+                    {
+                        // Closest approach along the straight segment covered in this step.
+                        double t = v2 > 0 ? Math.Max(-dt, Math.Min(0, -Vector3D.Dot(r, v) / v2)) : 0;
+                        bool linearPair = a.Primary != b && b.Primary != a;
+                        hit = satellitePair || r.MagnitudeSquared < radii * radii ||
+                              (linearPair && (r + v * t).MagnitudeSquared < radii * radii);
+                        if (!hit && IsGiantPair(a, b) && r.MagnitudeSquared < 1.7 * radii * radii && Vector3D.Dot(r, v) < 0
+                            && Kepler.Periapsis(Kepler.G * (a.Mass + b.Mass), r, v) < 0.95 * radii)
+                            hit = true;
+                    }
+                    if (!hit) continue;
+                    a.TidalContact = b.TidalContact = false;
+                    if (!Collide(a, b)) continue;
+                    if (_pending.Count > 0) return;
+                    i = -1; // the list changed
+                    break;
+                }
+            }
+        }
+
+        private bool IsGiantPair(CelestialBody a, CelestialBody b)
+        {
+            if (ImpactBehavior != GiantImpactBehavior.Simulate) return false;
+            bool sa = a.Kind == BodyKind.Star || a.Kind == BodyKind.BlackHole, sb = b.Kind == BodyKind.Star || b.Kind == BodyKind.BlackHole;
+            if (sa != sb || a.Kind == BodyKind.BlackHole || b.Kind == BodyKind.BlackHole) return false;
+            return Math.Min(a.Mass, b.Mass) >= GiantImpactMassRatio * Math.Max(a.Mass, b.Mass);
+        }
+
+        private bool Collide(CelestialBody a, CelestialBody b)
+        {
+            if (a.IsCluster || b.IsCluster) return AbsorbIntoCluster(a.IsCluster ? a : b, a.IsCluster ? b : a);
+            var big = a.Mass >= b.Mass ? a : b;
+            var small = big == a ? b : a;
+            var r = small.Position - big.Position;
+            var v = small.Velocity - big.Velocity;
+            double mu = Kepler.G * (a.Mass + b.Mass);
+            // State at first contact, on the two body orbit.
+            var rc = r; var vc = v;
+            MoveToContact(mu, ref rc, ref vc, a.Radius + b.Radius);
+            double speed = vc.Magnitude;
+            var dir = rc.Magnitude > 0 ? rc.Normalized : new Vector3D(1, 0, 0);
+            double angle = speed > 0 ? Math.Asin(Math.Min(1, Math.Abs(Vector3D.Dot(vc, dir)) / speed)) : Math.PI / 2;
+
+            var snapshot = small.Clone();
+            snapshot.Position = big.Position + rc;
+            snapshot.Velocity = big.Velocity + vc;
+            var ev = new PlanetaryEvent
+            {
+                Time = Time, Target = big, Impactor = snapshot, Position = big.Position + dir * big.Radius,
+                RelativeSpeed = speed, ImpactAngle = angle,
+                Energy = 0.5 * small.Mass * big.Mass / (small.Mass + big.Mass) * speed * speed,
+            };
+
+            bool absorbing = big.Kind == BodyKind.BlackHole || big.Stage == StellarStage.NeutronStar
+                || (big.Kind == BodyKind.Star && small.Kind != BodyKind.Star);
+            if (!absorbing && small.Mass >= GiantImpactMassRatio * big.Mass)
+            {
+                ev.Kind = PlanetaryEventKind.GiantImpact;
+                _events.Add(ev);
+                switch (ImpactBehavior)
+                {
+                    case GiantImpactBehavior.Simulate: StartCluster(big, small); break;
+                    case GiantImpactBehavior.Pause:
+                        ev.Impactor = small;
+                        _pending.Add(ev);
+                        break;
+                    default: Merge(big, small); break;
+                }
+                return true;
+            }
+
+            bool solid = !absorbing && big.Kind != BodyKind.GasGiant && big.Kind != BodyKind.IceGiant && big.Kind != BodyKind.Star;
+            if (solid)
+            {
+                ev.Kind = PlanetaryEventKind.Crater;
+                ev.Crater = MakeCrater(big, small, dir, speed, angle);
+                big.Craters.Add(ev.Crater);
+                if (big.Craters.Count > 200) big.Craters.RemoveAt(0);
+            }
+            else ev.Kind = PlanetaryEventKind.Merge;
+            _events.Add(ev);
+            Merge(big, small);
+            if (solid) ThrowEjecta(big, dir, ev.Crater!, 0.3 * small.Mass, speed);
+            return true;
+        }
+
+        /// <summary>Moves part of a body into ejecta particles; momentum is conserved.</summary>
+        private void ThrowEjecta(CelestialBody body, Vector3D dir, Crater crater, double mass, double impactSpeed)
+        {
+            const int count = 48;
+            if (mass <= 0 || mass >= 0.5 * body.Mass || body.Radius < 1e4) return;
+            var side = Vector3D.Cross(dir, Math.Abs(dir.Z) < 0.9 ? new Vector3D(0, 0, 1) : new Vector3D(1, 0, 0)).Normalized;
+            var side2 = Vector3D.Cross(dir, side);
+            var momentum = Vector3D.Zero;
+            var random = new Random(body.Craters.Count * 7919 + count);
+            double esc = body.EscapeVelocity, m = mass / count;
+            body.Mass -= mass;
+            for (int i = 0; i < count; i++)
+            {
+                double az = 2 * Math.PI * random.NextDouble();
+                double speed = Math.Min(esc * (0.5 + 0.8 * Math.Pow(random.NextDouble(), 3)), impactSpeed);
+                var out1 = (dir * 0.7 + (side * Math.Cos(az) + side2 * Math.Sin(az)) * 0.7).Normalized;
+                var velocity = body.Velocity + out1 * speed;
+                momentum += (velocity - body.Velocity) * m;
+                AddParticle(body, body.Position + out1 * (body.Radius * 1.01), velocity, ParticleDebris, m);
+            }
+            body.Velocity -= momentum / body.Mass;
+        }
+
+        private static void MoveToContact(double mu, ref Vector3D r, ref Vector3D v, double radii)
+        {
+            double v2 = v.MagnitudeSquared;
+            if (v2 <= 0 || r.Magnitude >= radii) return;
+            double lo = 0, hi = radii / Math.Sqrt(v2);
+            for (int i = 0; i < 20; i++)
+            {
+                var rr = r; var vv = v;
+                Kepler.Propagate(mu, ref rr, ref vv, -hi);
+                if (rr.Magnitude >= radii) break;
+                hi *= 1.6;
+            }
+            for (int i = 0; i < 30; i++)
+            {
+                double mid = 0.5 * (lo + hi);
+                var rr = r; var vv = v;
+                Kepler.Propagate(mu, ref rr, ref vv, -mid);
+                if (rr.Magnitude >= radii) hi = mid; else lo = mid;
+            }
+            Kepler.Propagate(mu, ref r, ref v, -hi);
+        }
+
+        /// <summary>Crater from the Collins et al. (2005) scaling laws.</summary>
+        public static Crater MakeCrater(CelestialBody target, CelestialBody impactor, Vector3D direction, double speed, double angle)
+        {
+            double g = Math.Max(target.SurfaceGravity, 1e-4);
+            double length = 2 * impactor.Radius;
+            double transient = 1.161 * Math.Pow(impactor.Density / Math.Max(target.Density, 1), 1.0 / 3.0)
+                * Math.Pow(length, 0.78) * Math.Pow(Math.Max(speed, 1), 0.44) * Math.Pow(g, -0.22)
+                * Math.Pow(Math.Max(Math.Sin(angle), 0.1), 1.0 / 3.0);
+            double simpleLimit = 3200 * 9.81 / g;
+            double diameter = 1.25 * transient, depth;
+            if (diameter > simpleLimit)
+            {
+                diameter = 1.17 * Math.Pow(transient, 1.13) / Math.Pow(simpleLimit, 0.13);
+                depth = 1000 * 0.4 * Math.Pow(diameter / 1000, 0.3);
+            }
+            else depth = diameter / 5;
+            diameter = Math.Min(diameter, Math.PI * target.Radius);
+            return new Crater
+            {
+                Direction = direction, SpinAngleAtImpact = target.SpinAngle,
+                AngularRadius = diameter / (2 * target.Radius), Diameter = diameter,
+                Depth = Math.Min(depth, 0.2 * target.Radius), Heat = 1,
+            };
+        }
+
+        /// <summary>Perfectly inelastic merge into <paramref name="target"/>, keeping mass, momentum and spin.</summary>
+        public void Merge(CelestialBody target, CelestialBody other)
+        {
+            _pending.RemoveAll(e => e.Target == target || e.Target == other || e.Impactor == target || e.Impactor == other);
+            double m = target.Mass + other.Mass;
+            var x = (target.Position * target.Mass + other.Position * other.Mass) / m;
+            var v = (target.Velocity * target.Mass + other.Velocity * other.Mass) / m;
+            var spin = Spin(target) + Spin(other)
+                + Vector3D.Cross(target.Position - x, target.Velocity - v) * target.Mass
+                + Vector3D.Cross(other.Position - x, other.Velocity - v) * other.Mass;
+            var ca = target.Composition;
+            var cb = other.Composition;
+            var composition = new Composition(
+                ca.Iron * target.Mass + cb.Iron * other.Mass, ca.Silicate * target.Mass + cb.Silicate * other.Mass,
+                ca.Water * target.Mass + cb.Water * other.Mass, ca.Gas * target.Mass + cb.Gas * other.Mass);
+            double radius = Math.Pow(Math.Pow(target.Radius, 3) + Math.Pow(other.Radius, 3), 1.0 / 3.0);
+            double oldMass = target.Mass;
+            // Detach first so that particles keep their absolute state.
+            Detach(other, target);
+            RehostParticles(target, target, true);
+            target.Mass = m;
+            target.Composition = composition;
+            target.Position = x;
+            target.Velocity = v;
+            if (target.Kind == BodyKind.Star || target.Kind == BodyKind.BlackHole)
+            {
+                double age = target.Age * oldMass / m;
+                Stars.Apply(target, target.Stage == StellarStage.None ? StellarStage.MainSequence : target.Stage);
+                target.Age = age;
+            }
+            else target.Radius = radius;
+            SetSpin(target, spin);
+            RehostParticles(target, target, false);
+        }
+
+        private static Vector3D Spin(CelestialBody b) =>
+            b.SpinPeriod == 0 ? Vector3D.Zero : b.SpinAxis * (0.4 * b.Mass * b.Radius * b.Radius * 2 * Math.PI / b.SpinPeriod);
+
+        private static void SetSpin(CelestialBody b, Vector3D momentum)
+        {
+            double l = momentum.Magnitude;
+            if (l <= 0) { b.SpinPeriod = 0; return; }
+            double period = 0.4 * b.Mass * b.Radius * b.Radius * 2 * Math.PI / l;
+            b.SpinAxis = momentum / l;
+            // Faster than break-up is shed as debris by the next physics update.
+            b.SpinPeriod = Math.Max(period, 0.7 * b.BreakUpPeriod);
+        }
+
+        /// <summary>
+        /// Pause behaviour: replaces the bodies of a pending impact with the remnants of a particle
+        /// simulation (<see cref="PlanetaryImpactSimulation.ToCelestialBodies"/>).
+        /// </summary>
+        public void ResolveImpact(PlanetaryEvent impact, IReadOnlyList<CelestialBody> remnants)
+        {
+            _pending.Remove(impact);
+            var target = impact.Target;
+            if (impact.Impactor != null)
+            {
+                var other = Find(impact.Impactor.Id);
+                if (other != null && other != target) Detach(other, target);
+            }
+            if (remnants.Count == 0) return;
+            var main = remnants[0];
+            target.Mass = main.Mass;
+            target.Radius = main.Radius;
+            target.Composition = main.Composition;
+            target.Position = main.Position;
+            target.Velocity = main.Velocity;
+            target.SpinAxis = main.SpinAxis;
+            target.SpinPeriod = main.SpinPeriod;
+            target.SurfaceTemperature = main.SurfaceTemperature;
+            target.CoreTemperature = main.CoreTemperature;
+            target.Craters.Clear();
+            for (int i = 1; i < remnants.Count; i++) Add(remnants[i].Clone());
+        }
+
+        /// <summary>Total energy of the massive bodies in J.</summary>
+        public double TotalEnergy()
+        {
+            double e = 0;
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                e += 0.5 * _bodies[i].Mass * _bodies[i].Velocity.MagnitudeSquared;
+                for (int j = i + 1; j < _bodies.Count; j++)
+                    e -= Kepler.G * _bodies[i].Mass * _bodies[j].Mass / (_bodies[i].Position - _bodies[j].Position).Magnitude;
+            }
+            return e;
+        }
+
+        /// <summary>All mass: bodies, clusters, particles and the escaped/evaporated ledger.</summary>
+        public double TotalMass()
+        {
+            double m = EscapedMass + EvaporatedMass;
+            foreach (var b in _bodies) m += b.Mass;
+            for (int i = 0; i < ParticleCount; i++) m += _pm[i];
+            return m;
+        }
+
+        /// <summary>All linear momentum, including particles and the ledger.</summary>
+        public Vector3D TotalMomentum()
+        {
+            var p = LedgerMomentum;
+            foreach (var b in _bodies) p += b.Velocity * b.Mass;
+            for (int i = 0; i < ParticleCount; i++)
+                if (_pm[i] > 0) p += (_pv[i] + (_host[i]?.Velocity ?? Vector3D.Zero)) * _pm[i];
+            return p;
+        }
+
+        /// <summary>Orbital angular momentum of the massive bodies about the origin.</summary>
+        public Vector3D TotalAngularMomentum()
+        {
+            var l = Vector3D.Zero;
+            foreach (var b in _bodies) l += Vector3D.Cross(b.Position, b.Velocity) * b.Mass;
+            return l;
+        }
+
+        /// <summary>Shifts velocities so the momentum of the massive bodies is zero.</summary>
+        public void ZeroMomentum()
+        {
+            double m = 0;
+            var p = Vector3D.Zero;
+            foreach (var b in _bodies) { m += b.Mass; p += b.Velocity * b.Mass; }
+            if (m <= 0) return;
+            foreach (var b in _bodies) b.Velocity -= p / m;
+        }
+    }
+}
