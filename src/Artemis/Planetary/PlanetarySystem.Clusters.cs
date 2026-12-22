@@ -37,14 +37,165 @@ namespace Artemis.Planetary
 
         private readonly List<(Vector3D, double, double)> _externalList = new();
 
-        private void StartCluster(CelestialBody big, CelestialBody? small)
+        // ---------------------------------------------------------------- background preparation
+
+        private sealed class Preparation
         {
+            public CelestialBody A = null!;
+            public CelestialBody? B;
+            public ImpactPreparation Job = null!;
+        }
+
+        private readonly List<Preparation> _preparations = new();
+        private Preparation? _waiting;
+
+        /// <summary>Build particle bodies inside <see cref="Advance"/> (tests, headless) instead of in the background.</summary>
+        public bool BlockingPreparation { get; set; }
+        /// <summary>Simulated seconds ahead of a predicted encounter at which bodies are built.</summary>
+        public double PreparationHorizon { get; set; } = 10 * Kepler.Day;
+        /// <summary>True while a background build is running.</summary>
+        public bool Preparing
+        {
+            get
+            {
+                foreach (var p in _preparations) if (!p.Job.IsReady) return true;
+                return false;
+            }
+        }
+        /// <summary>True while time is held at a collision until its particles are ready.</summary>
+        public bool WaitingForPreparation => _waiting != null && !_waiting.Job.IsReady;
+        /// <summary>Progress of the awaited (or slowest running) build, 1 if none.</summary>
+        public float PreparationProgress
+        {
+            get
+            {
+                if (_waiting != null) return _waiting.Job.Progress;
+                float progress = 1;
+                foreach (var p in _preparations) progress = Math.Min(progress, p.Job.Progress);
+                return progress;
+            }
+        }
+
+        // Returns the finished build for an encounter, starting it if needed; null while running.
+        private ImpactPreparation? Prepared(CelestialBody a, CelestialBody? b)
+        {
+            var p = Ensure(a, b);
+            if (p.Job.IsReady)
+            {
+                p.Job.Wait();
+                return p.Job;
+            }
+            _waiting = p;
+            return null;
+        }
+
+        // Bodies and particle counts an encounter needs: a new pair, a single body (Roche) or a body joining a cluster.
+        private void Requirements(CelestialBody a, CelestialBody? b, out CelestialBody[] bodies, out int[] counts, out double speed)
+        {
+            var cluster = a.IsCluster ? _clusters.Find(c => c.Proxy == a) : null;
+            speed = 0;
+            if (b == null)
+            {
+                bodies = new[] { a };
+                counts = new[] { ImpactParticles };
+                return;
+            }
+            double gm = Kepler.G * (a.Mass + b.Mass);
+            speed = PlanetaryImpactSimulation.ContactSpeed(gm, a.Radius + b.Radius, (b.Position - a.Position).Magnitude,
+                (b.Velocity - a.Velocity).Magnitude);
+            if (cluster != null)
+            {
+                bodies = new[] { b };
+                counts = new[] { (int)Math.Max(8, Math.Min(ImpactParticles, ImpactParticles * b.Mass / (a.Mass + b.Mass))) };
+                return;
+            }
+            PlanetaryImpactSimulation.SplitBudget(a, b, ImpactParticles, ImpactDimensions, out int na, out int nb);
+            bodies = new[] { a, b };
+            counts = new[] { na, nb };
+        }
+
+        private Preparation Ensure(CelestialBody a, CelestialBody? b)
+        {
+            Requirements(a, b, out var bodies, out var counts, out double speed);
+            var found = _preparations.Find(p => p.A == a && p.B == b);
+            if (found != null)
+            {
+                bool valid = found.Job.Counts.Length == bodies.Length;
+                for (int i = 0; valid && i < bodies.Length; i++)
+                    valid = Math.Abs(bodies[i].Mass / found.Job.Masses[i] - 1) < 0.05
+                        && Math.Abs(bodies[i].Radius / found.Job.Radii[i] - 1) < 0.05
+                        && Math.Abs(counts[i] - found.Job.Counts[i]) <= 0.05 * counts[i] + 2;
+                if (valid) return found;
+                _preparations.Remove(found);
+            }
+            var created = new Preparation
+            {
+                A = a, B = b,
+                Job = PlanetaryImpactSimulation.StartPreparation(bodies, counts, speed, ImpactDimensions, 60, !BlockingPreparation),
+            };
+            _preparations.Add(created);
+            return created;
+        }
+
+        // Starts building bodies for encounters that are about to happen.
+        private void Predict()
+        {
+            if (ImpactBehavior != GiantImpactBehavior.Simulate || BlockingPreparation) return;
+            _preparations.RemoveAll(p => p != _waiting && p.Job.IsReady
+                && (!_bodies.Contains(p.A) || (p.B != null && !_bodies.Contains(p.B))));
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                for (int j = i + 1; j < _bodies.Count; j++)
+                {
+                    var a = _bodies[i];
+                    var b = _bodies[j];
+                    if (b.Mass > a.Mass) (a, b) = (b, a);
+                    if (b.IsCluster) continue;
+                    var r = b.Position - a.Position;
+                    var v = b.Velocity - a.Velocity;
+                    double distance = r.Magnitude, closing = -Vector3D.Dot(r, v) / Math.Max(distance, 1);
+                    if (closing <= 0) continue;
+                    double roche = RocheDistance(b, a);
+                    if (!a.IsCluster && roche > 0 && b.Kind != BodyKind.Star && distance < 3 * roche
+                        && (distance - roche) / closing < PreparationHorizon
+                        && Kepler.Periapsis(Kepler.G * (a.Mass + b.Mass), r, v) < roche)
+                    {
+                        Ensure(b, null);
+                        continue;
+                    }
+                    double radii = a.Radius + b.Radius;
+                    if ((distance - radii) / closing > PreparationHorizon) continue;
+                    if (!a.IsCluster && !IsGiantPair(a, b)) continue;
+                    if (a.IsCluster && b.Mass * 10 < a.Mass * GiantImpactMassRatio) continue;
+                    if (Kepler.Periapsis(Kepler.G * (a.Mass + b.Mass), r, v) < 1.1 * radii) Ensure(a, b);
+                }
+            }
+        }
+
+        // Carries out the collision or disruption that was waiting for its particles.
+        private bool ResumeWaiting()
+        {
+            var w = _waiting;
+            if (w == null) return true;
+            if (!w.Job.IsReady) return false;
+            _waiting = null;
+            if (!_bodies.Contains(w.A) || (w.B != null && !_bodies.Contains(w.B))) return true;
+            if (w.B != null) Collide(w.A, w.B);
+            else CheckRoche(w.A);
+            return _waiting == null;
+        }
+
+        private bool StartCluster(CelestialBody big, CelestialBody? small)
+        {
+            var job = Prepared(big, small);
+            if (job == null) return false;
+            _preparations.RemoveAll(p => p.A == big || p.B == big || (small != null && (p.A == small || p.B == small)));
             PlanetaryImpactSimulation sim;
-            if (small != null) sim = PlanetaryImpactSimulation.FromBodies(big, small, ImpactParticles, ImpactDimensions);
+            if (small != null) sim = PlanetaryImpactSimulation.FromBodies(big, small, ImpactParticles, ImpactDimensions, job);
             else
             {
                 sim = new PlanetaryImpactSimulation(ImpactDimensions) { Origin = big.Position, FrameVelocity = big.Velocity };
-                sim.AddBody(big, ImpactParticles);
+                sim.AddPrepared(job, 0, big, 0);
             }
             var proxy = big.Clone();
             proxy.Craters.Clear();
@@ -68,6 +219,7 @@ namespace Artemis.Planetary
             foreach (var b in _bodies) if (b.Primary == big) b.Primary = proxy;
             SetSettleTimes(cluster);
             _clusters.Add(cluster);
+            return true;
         }
 
         private static void SetSettleTimes(ImpactCluster c)
@@ -91,7 +243,13 @@ namespace Artemis.Planetary
             var otherCluster = other.IsCluster ? _clusters.Find(c => c.Proxy == other) : null;
             var sim = cluster.Simulation;
             double m = proxy.Mass + other.Mass;
-            int particles = (int)Math.Max(8, Math.Min(ImpactParticles, ImpactParticles * other.Mass / m));
+            ImpactPreparation? job = null;
+            if (otherCluster == null)
+            {
+                job = Prepared(proxy, other);
+                if (job == null) return false;
+                _preparations.RemoveAll(p => p.A == other || p.B == other);
+            }
             var body = other.Clone();
             sim.Origin = proxy.Position;
             sim.FrameVelocity = proxy.Velocity;
@@ -105,7 +263,7 @@ namespace Artemis.Planetary
             }
             else
             {
-                sim.AddBody(body, particles, true, (other.Velocity - proxy.Velocity).Magnitude);
+                sim.AddPrepared(job!, 0, body, (other.Velocity - proxy.Velocity).Magnitude);
                 cluster.Sources.Add(body);
             }
             proxy.Position = (proxy.Position * proxy.Mass + other.Position * other.Mass) / m;
@@ -124,9 +282,16 @@ namespace Artemis.Planetary
             return true;
         }
 
+        private double _subStepMs = 10;   // measured wall time of one particle substep
+
+        private bool FrameLimited => FrameBudgetMilliseconds > 0 && !BlockingPreparation;
+
         private double ClusterStep(double dt, int budget, out int cost)
         {
             int allowed = Math.Max(1, Math.Min(budget, ClusterSubSteps));
+            if (FrameLimited) allowed = Math.Max(1, Math.Min(allowed, (int)(FrameBudgetMilliseconds / _subStepMs)));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            int taken = 0;
             foreach (var c in _clusters)
             {
                 SetExternal(c);
@@ -144,7 +309,9 @@ namespace Artemis.Planetary
                     steps++;
                 }
                 cost = Math.Max(cost, steps);
+                taken += steps;
             }
+            if (taken > 0) _subStepMs = Math.Max(0.01, clock.Elapsed.TotalMilliseconds / taken);
             return dt;
         }
 
@@ -160,7 +327,10 @@ namespace Artemis.Planetary
                 // Keep the bodies with a non negligible tide or within reach.
                 if (b.Mass / (d * d * d) < 1e-4 * c.Proxy.Mass / Math.Pow(20 * c.Proxy.Radius, 3) && d > 20 * c.Proxy.Radius) continue;
                 c.External.Add(b);
-                _externalList.Add((b.Position, b.Mass, b.Radius));
+                double radius = CaptureRadius(b);
+                // Material deep inside the tidal radius of a compact object is swallowed.
+                if (IsCompact(b)) radius = Math.Max(radius, 0.25 * RocheDistance(c.Sources[0], b));
+                _externalList.Add((b.Position, b.Mass, radius));
             }
             c.Simulation.Origin = centre;
             c.Simulation.FrameVelocity = c.Proxy.Velocity;
@@ -176,11 +346,16 @@ namespace Artemis.Planetary
                 var proxy = c.Proxy;
                 for (int e = 0; e < c.External.Count; e++)
                 {
+                    var b = c.External[e];
+                    // Equal and opposite to what the tide gave the particles.
+                    b.Velocity -= sim.DrainTidalImpulse(e) / b.Mass;
                     sim.DrainAbsorbed(e, out double mass, out var momentum);
                     if (mass <= 0) continue;
-                    var b = c.External[e];
+                    // The swallowed material followed the frame until now.
+                    momentum += (proxy.Velocity - sim.FrameVelocity) * mass;
                     b.Velocity = (b.Velocity * b.Mass + momentum) / (b.Mass + mass);
                     b.Mass += mass;
+                    if (IsCompact(b)) { b.AccretedMass += mass; AccretedMass += mass; }
                 }
                 // Recentre: the drift of the particle barycentre goes to the proxy.
                 var origin = sim.Origin;
@@ -193,9 +368,15 @@ namespace Artemis.Planetary
                 proxy.Mass = sim.TotalMass;
                 c.Age += dt;
 
-                if (sim.Count == 0) { _clusters.RemoveAt(k); Detach(proxy, null); continue; }
-                if (c.Age < c.MinimumAge) continue;
+                if (sim.Count == 0)
+                {
+                    _clusters.RemoveAt(k);
+                    Detach(proxy, null);
+                    _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = proxy, Position = proxy.Position });
+                    continue;
+                }
                 if (c.Age >= c.MaximumAge) { Collapse(c); continue; }
+                if (c.Age < c.MinimumAge) continue;
                 if (++c.Syncs % 25 != 0) continue;
                 var clumps = sim.FindClumps();
                 bool quiet = clumps[0].Agitation < 0.08;
@@ -228,6 +409,14 @@ namespace Artemis.Planetary
 
             var bodies = new List<CelestialBody>();
             var index = new int[clumps.Count];
+            // A body shredded into crumbs leaves no remnant, only debris.
+            double incoming = 0;
+            foreach (var s in cluster.Sources) incoming += s.Mass;
+            if (cluster.Sources.Count == 1 && clumps[0].Mass < 0.15 * incoming)
+            {
+                Shred(cluster);
+                return;
+            }
             var absorb = new bool[clumps.Count];
             for (int i = 0; i < clumps.Count; i++)
             {
@@ -318,6 +507,27 @@ namespace Artemis.Planetary
             _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = main, Position = main.Position });
         }
 
+        private void Shred(ImpactCluster cluster)
+        {
+            var sim = cluster.Simulation;
+            var proxy = cluster.Proxy;
+            CelestialBody? host = null;
+            double strongest = 0;
+            foreach (var b in _bodies)
+            {
+                double pull = b.Mass / Math.Max((b.Position - proxy.Position).MagnitudeSquared, 1);
+                if (b != proxy && !b.IsCluster && pull > strongest) { host = b; strongest = pull; }
+            }
+            if (host == null) { _clusters.Add(cluster); return; }
+            Detach(proxy, host);
+            for (int p = 0; p < sim.Count; p++)
+            {
+                sim.GetParticleState(p, out var x, out var v, out double m, out _);
+                AddParticle(host, x, v, ParticleDebris, m);
+            }
+            _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = host, Impactor = proxy, Position = proxy.Position });
+        }
+
         // ---------------------------------------------------------------- snapshots
 
         /// <summary>Saves bodies, particles, ledger and clusters.</summary>
@@ -326,7 +536,8 @@ namespace Artemis.Planetary
             var s = new SystemSnapshot
             {
                 Time = Time, NextTrail = _nextTrail, Lag = _particleLag, Escaped = EscapedMass, Evaporated = EvaporatedMass,
-                Momentum = LedgerMomentum, Count = ParticleCount,
+                Momentum = LedgerMomentum, Accreted = AccretedMass, Count = ParticleCount,
+                Last = new ReadOnlySpan<Vector3D>(_last, 0, ParticleCount).ToArray(),
                 R = new ReadOnlySpan<Vector3D>(_pr, 0, ParticleCount).ToArray(),
                 V = new ReadOnlySpan<Vector3D>(_pv, 0, ParticleCount).ToArray(),
                 A = new ReadOnlySpan<Vector3D>(_pa, 0, ParticleCount).ToArray(),
@@ -348,6 +559,8 @@ namespace Artemis.Planetary
             _events.Clear();
             _pending.Clear();
             _clusters.Clear();
+            _preparations.Clear();
+            _waiting = null;
             foreach (var b in s.Bodies) { var c = b.Clone(); c.IsCluster = b.IsCluster; _bodies.Add(c); }
             for (int i = 0; i < _bodies.Count; i++)
                 if (s.Bodies[i].Primary != null) _bodies[i].Primary = _bodies[s.Bodies.IndexOf(s.Bodies[i].Primary!)];
@@ -356,7 +569,7 @@ namespace Artemis.Planetary
             {
                 var host = s.Host[i] >= 0 ? _bodies[s.Host[i]] : _bodies[0];
                 AddParticle(host, host.Position, host.Velocity, s.Group[i], s.Mass[i]);
-                _pr[i] = s.R[i]; _pv[i] = s.V[i]; _pa[i] = s.A[i];
+                _pr[i] = s.R[i]; _pv[i] = s.V[i]; _pa[i] = s.A[i]; _last[i] = s.Last[i];
             }
             foreach (var (proxy, cluster, snapshot, age, sources) in s.Clusters)
             {
@@ -368,17 +581,17 @@ namespace Artemis.Planetary
                 _clusters.Add(cluster);
             }
             Time = s.Time; _nextTrail = s.NextTrail; _particleLag = s.Lag;
-            EscapedMass = s.Escaped; EvaporatedMass = s.Evaporated; LedgerMomentum = s.Momentum;
+            AccretedMass = s.Accreted; EscapedMass = s.Escaped; EvaporatedMass = s.Evaporated; LedgerMomentum = s.Momentum;
         }
     }
 
     /// <summary>Saved state of a <see cref="PlanetarySystem"/>.</summary>
     public sealed class SystemSnapshot
     {
-        internal double Time, NextTrail, Lag, Escaped, Evaporated;
+        internal double Time, NextTrail, Lag, Escaped, Evaporated, Accreted;
         internal Vector3D Momentum;
         internal int Count;
-        internal Vector3D[] R = Array.Empty<Vector3D>(), V = Array.Empty<Vector3D>(), A = Array.Empty<Vector3D>();
+        internal Vector3D[] Last = Array.Empty<Vector3D>(), R = Array.Empty<Vector3D>(), V = Array.Empty<Vector3D>(), A = Array.Empty<Vector3D>();
         internal double[] Mass = Array.Empty<double>();
         internal byte[] Group = Array.Empty<byte>();
         internal int[] Host = Array.Empty<int>();
