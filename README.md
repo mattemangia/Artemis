@@ -2428,3 +2428,34 @@ Contributions welcome! Please read our [CONTRIBUTING.md](CONTRIBUTING.md) guidel
 ---
 
 *Artemis Physics Engine - High-performance physics for games and simulations*
+
+## 3D model import (`Artemis.Matter.Meshes`)
+
+`MeshImporter` reads OBJ (groups and materials), STL (ASCII and binary), PLY (ASCII and both
+binary byte orders) and glTF 2.0 / GLB (node transforms, several meshes, embedded or
+neighbouring buffers, base colour). Files are treated as untrusted: every offset and count is
+checked, sizes are limited, references outside the model folder are refused and failures raise
+`MeshImportException`.
+
+```csharp
+ImportedMesh file = MeshImporter.Load("chair.stl");
+ImportedMesh model = file.Transformed(file.GuessUnitScale(), file.GuessUpAxis());
+var volume = MeshVolume.Build(model, new MeshVolumeSettings { Spacing = 0.02f });
+int body = MeshShape.AddBody(world, volume, part => MatterMaterials.ById("oak"),
+    new Vector3(0, 1, 0), Quaternion.Identity, default);
+```
+
+`MeshVolume` voxelises the model at a third of the particle spacing. The inside test casts rays
+along three axes and takes a majority of the winding number and parity, so holes, flipped
+faces, overlapping parts and cavities are handled. Each part keeps its own label (and can have
+its own material); parts are one bonded body where they touch. Also available: shells of a
+given thickness, 2D cross-section or silhouette, and `MeshColors` for vertex, texture and base
+colours (image decoding is supplied by the caller).
+
+What is simplified: details smaller than the particle spacing are lost; sheets and walls
+thinner than two particles are thickened to two (so they weigh more than the real part, see
+`MeshVolume.ThickenedFraction`); a large opening in a single-surface vessel can be judged as
+filled; skins and morph targets are read in their rest pose; compressed glTF (Draco,
+meshopt) and sparse accessors are refused.
+
+`MeshSampler.FillVolume` and `TriangleMesh.ParseObj` use the same core.
