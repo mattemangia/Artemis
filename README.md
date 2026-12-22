@@ -47,6 +47,9 @@ A high-performance, multi-threaded physics engine for C# with GPU acceleration, 
 - [Advanced Topics](#advanced-topics)
 - [Slope Stability](#slope-stability)
 - [API Reference](#api-reference)
+- [Planetary systems and impacts](#planetary-systems-and-impacts)
+
+- [Planet surfaces](#planet-surfaces)
 - [Testing](#testing)
 - [Citation](#citation)
 - [Author](#author)
@@ -2269,6 +2272,121 @@ Console.WriteLine(particles.GpuBackendInfo);
 ```
 
 ---
+
+## Planetary systems and impacts
+
+Namespace `Artemis.Planetary`, SI units, XY = ecliptic, +Z = north.
+
+### N-body system
+
+```csharp
+var sys = PlanetaryPresets.SolarSystem(moons: true, asteroids: 20000, kuiper: 2000);
+sys.ImpactParticles = 12000;                       // particle budget of a collision
+double done = sys.Advance(Kepler.Day, maxSubSteps: 2000);
+var earth = sys.Find("earth")!;
+earth.SetMass(2 * earth.Mass);                     // radius or density follows earth.Lock
+sys.Add(new CelestialBody { Name = "Rogue", Mass = 6e23, Radius = 3.4e6,
+    Position = earth.Position + new Vector3D(8e7, 0, 0), Velocity = earth.Velocity - new Vector3D(9000, 0, 0) });
+foreach (var e in sys.DrainEvents()) { /* Crater, GiantImpact, RocheDisruption, ClusterSettled, Supernova, ... */ }
+foreach (var cluster in sys.Clusters) { /* render cluster.Simulation: Origin + (X, Y, Z) */ }
+var snapshot = sys.Save(); sys.Restore(snapshot);
+```
+
+* Leapfrog with adaptive step; moons drift on exact Kepler orbits around their primary and receive perturbation kicks.
+* Belts, rings and debris are particles (`ParticleX/Y/Z`, `ParticleGroup`, `ParticleMass`): attracted, not attracting.
+* Small impactors leave craters (Collins et al. 2005 scaling) and eject particles. Comparable bodies become a
+  particle cluster inside the running system, feel the tides of the others and settle back into bodies.
+  Bodies inside a Roche limit are turned into particles the same way.
+* Mass is never destroyed: `TotalMass()` counts bodies, clusters, particles, `EscapedMass` and `EvaporatedMass`.
+* A 0-D climate per body: stellar irradiation, black body cooling, greenhouse, core heat flux, tidal heating,
+  boiling, evaporation and `State` factors (Frozen, Temperate, OceansBoiling, AtmosphereStripped, Molten, Vaporising).
+* Stars: mass-luminosity-radius-temperature relations, life stages (accelerated by `StellarTimeScale` or set with
+  `ChangeStage`), planetary nebula, supernova, engulfment, Roche lobe mass transfer.
+* Fast spin flattens a body (`Oblateness`) and sheds its equator beyond `BreakUpPeriod`.
+* A detailed surface model attaches to `CelestialBody.SurfaceModel`, reads `Light`, `CoreHeatFlux`,
+  `TidalHeating`, gravity and spin, and writes back through `OverrideSurface`.
+
+### Particle impacts
+
+```csharp
+var (target, impactor) = PlanetaryPresets.Theia(speedFactor: 1.05, angleDegrees: 45);
+var sim = PlanetaryImpactSimulation.FromBodies(target, impactor, particleBudget: 20000, dimensions: 3);
+sim.Advance(60, maxSubSteps: 4);                   // returns the time really simulated
+sim.AddBody(someAsteroid, particles: 200);         // while running
+sim.ApplyImpulse(point, radius, impulse);          // also SetPull, Heat, Save/Restore
+ImpactOutcome outcome = sim.AnalyzeDebris();
+List<CelestialBody> remnants = sim.ToCelestialBodies();
+// Rendering spans: X, Y, Z, VX, VY, VZ, Temperature, Density, SmoothingRadius, Layer, Body.
+// Colours: PlanetMaterials.Get((PlanetLayer)layer).Color and PlanetMaterials.ThermalColor(kelvin).
+```
+
+SPH-like solver: volume based density (no spurious pressure at layer boundaries), Tait equation of state with a
+thermal term, artificial viscosity heating, Barnes-Hut self gravity (`BarnesHutTree`, reusable on its own),
+hydrostatic initial bodies with iron core, mantle, crust, water/ice, gas and stellar plasma layers.
+
+### Simplifications
+
+* The equation of state is not Tillotson/ANEOS: no phase changes; temperatures after strong shocks are indicative.
+* 2D bodies are discs with 3D (1/r^2) gravity.
+* Debris particles of the system do not attract; a disk left after a cluster settles cannot grow a moon.
+  Keep the cluster longer (`ImpactCluster.MaximumAge`) to watch moonlets form.
+* The stand-in body of a cluster is driven by its particles: edits of its mass or radius are overwritten.
+* Climate, stellar evolution, tides and mass transfer are order of magnitude models.
+* Building a body relaxes it first, so a collision with many particles pauses for a moment when it starts.
+
+## Planet surfaces
+
+`Artemis.Planetary.Surface` models the surface and climate of one planet or moon on a latitude-longitude grid
+(default 256x128) and generates random planets. All quantities are SI. It takes plain numbers as input and has no
+dependency on the N-body code.
+
+```csharp
+using Artemis.Planetary.Surface;
+
+using var earth = new PlanetSurface(6.371e6);
+earth.SetHeightMap(samples, 2048, 1024, -9853.3, 6643.3);   // equirectangular, north up, lon -180..180
+earth.SetEarthLike();                                        // air, sea level, one Sun at 1 AU
+
+earth.Step(3600);                                            // seconds to millennia per call
+earth.ApplyImpact(PlanetSurface.DirectionFromLatLon(0.37, -1.56), 1e24, 7000, 2700);
+earth.FillRenderMaps(rgba, heightDelta);                     // R ice, G glow, B vegetation, A cloud
+Console.WriteLine(earth.Globals.MeanTemperature);
+
+var planet = PlanetGenerator.Generate(new PlanetGenerationOptions { Seed = 7, Archetype = PlanetArchetype.EarthLike });
+using var surface = planet.CreateSurface();
+var system = PlanetGenerator.GenerateSystem(seed: 42);       // star, planets, moons
+```
+
+### What is simulated
+* Energy balance: Stefan-Boltzmann emission, up to 8 stars, day/night from rotation, seasons or annual mean from
+  obliquity, heat capacity of ocean, ice, soil and air, implicit horizontal transport (stable for any time step).
+* Greenhouse from the partial pressures of CO2, CH4, H2 and water vapour; runaway greenhouse; a steam atmosphere
+  limit of 280 W/m2 so magma-era atmospheres can rain out again.
+* Ice caps, sea ice, snowball bistability, evaporation and precipitation with water mass conserved, gases freezing
+  out in deep cold, thermal and stellar-wind escape shielded by a dynamo field, magma oceans and re-crusting.
+* Impacts: Collins et al. (2005) crater scaling, volume-conserving ejecta, melt, thermal pulse, dust veil, wildfire,
+  air loss, and tsunamis solved with finite-volume shallow water (local inertial form).
+* Volcanism, silicate weathering, simplified plate uplift, vegetation and fire with a closed CO2/O2 budget.
+* Editing while running (`AddWater`, `AddGas`, `RaiseTerrain`, `PaintTemperature`, `AddLava`, `AddIce`, `AddDust`,
+  `AddBiomass`, `Ignite`, writable field spans, `Environment`), `Save`/`Restore`, and a `Ledger()` of all masses.
+
+### Generator
+`PlanetGenerator.Generate` is deterministic for a seed and options, independent of the thread count, seamless and
+free of polar pinching. It returns height (m), albedo, optional roughness and emission maps up to 2048x1024, rings,
+physical parameters (mass-radius relation, gravity, atmosphere retention, water state) and a name. `GenerateAsync`
+takes a `CancellationToken`. `RandomFor(luminosity, distanceAu, seed)` picks a plausible type and
+`GenerateSystem(seed)` returns a star with Hill-stable planets and moons as plain data.
+
+### Simplifications
+* The radiative transfer is grey; optical depths are calibrated on Venus, Earth and Mars and are not spectral.
+* No winds or ocean currents: heat moves by diffusion, rain follows fixed circulation belts and local slopes.
+  Water vapour and other gases are global reservoirs.
+* A "cell" is about 150 km on Earth. Smaller craters keep their volume but are spread over a cell; use `Craters`
+  to draw sharp decals. Lakes settle to the common sea level.
+* Shallow water omits momentum advection and Coriolis force, and floors the zonal spacing near the poles. At most
+  6 substeps run per call, so with long steps the wave lags simulated time.
+* Plates do not move terrain around; they only raise and lower their boundaries.
+* Gas giants have no surface: `CreateSurface` models the 1 bar level as if it were one.
 
 ## Testing
 

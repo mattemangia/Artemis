@@ -1,0 +1,294 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Artemis.Core;
+
+namespace Artemis.Planetary
+{
+    public sealed partial class PlanetarySystem
+    {
+        /// <summary>Particle group: asteroid belt.</summary>
+        public const byte ParticleBelt = 0;
+        /// <summary>Particle group: Kuiper belt.</summary>
+        public const byte ParticleKuiper = 1;
+        /// <summary>Particle group: planetary rings.</summary>
+        public const byte ParticleRing = 2;
+        /// <summary>Particle group: impact and tidal debris.</summary>
+        public const byte ParticleDebris = 3;
+        /// <summary>Particle group: stellar ejecta.</summary>
+        public const byte ParticleEjecta = 4;
+
+        /// <summary>Largest step of the particles (their Kepler motion is exact).</summary>
+        public double ParticleStep { get; set; } = 3 * Kepler.Day;
+
+        /// <summary>Number of particles.</summary>
+        public int ParticleCount { get; private set; }
+
+        private Vector3D[] _pr = Array.Empty<Vector3D>(), _pv = Array.Empty<Vector3D>(), _pa = Array.Empty<Vector3D>(), _dv = Array.Empty<Vector3D>();
+        private CelestialBody?[] _host = Array.Empty<CelestialBody?>();
+        private CelestialBody?[] _sink = Array.Empty<CelestialBody?>();
+        private double[] _pm = Array.Empty<double>();
+        private byte[] _group = Array.Empty<byte>();
+        private float[] _px = Array.Empty<float>(), _py = Array.Empty<float>(), _pz = Array.Empty<float>();
+        private double _particleLag;
+        private bool _particleDirty;
+
+        /// <summary>Particle X positions in metres.</summary>
+        public ReadOnlySpan<float> ParticleX => Positions(ref _px);
+        /// <summary>Particle Y positions in metres.</summary>
+        public ReadOnlySpan<float> ParticleY => Positions(ref _py);
+        /// <summary>Particle Z positions in metres.</summary>
+        public ReadOnlySpan<float> ParticleZ => Positions(ref _pz);
+        /// <summary>Particle group tags (Particle* constants).</summary>
+        public ReadOnlySpan<byte> ParticleGroup => new ReadOnlySpan<byte>(_group, 0, ParticleCount);
+        /// <summary>Particle masses in kg (they are attracted but do not attract).</summary>
+        public ReadOnlySpan<double> ParticleMass => new ReadOnlySpan<double>(_pm, 0, ParticleCount);
+
+        private ReadOnlySpan<float> Positions(ref float[] a)
+        {
+            if (_particleDirty) SyncParticles();
+            return new ReadOnlySpan<float>(a, 0, ParticleCount);
+        }
+
+        /// <summary>Adds a particle with an absolute state, orbiting <paramref name="host"/>.</summary>
+        public void AddParticle(CelestialBody host, Vector3D position, Vector3D velocity, byte group = 0, double mass = 0)
+        {
+            if (ParticleCount == _pr.Length)
+            {
+                int cap = Math.Max(1024, ParticleCount * 2);
+                Array.Resize(ref _pr, cap); Array.Resize(ref _pv, cap); Array.Resize(ref _pa, cap); Array.Resize(ref _dv, cap);
+                Array.Resize(ref _host, cap); Array.Resize(ref _sink, cap); Array.Resize(ref _pm, cap);
+                Array.Resize(ref _group, cap);
+                Array.Resize(ref _px, cap); Array.Resize(ref _py, cap); Array.Resize(ref _pz, cap);
+            }
+            int i = ParticleCount++;
+            _pr[i] = position - host.Position;
+            _pv[i] = velocity - host.Velocity;
+            _pa[i] = Vector3D.Zero;
+            _host[i] = host;
+            _sink[i] = null;
+            _pm[i] = mass;
+            _group[i] = group;
+            _particleDirty = true;
+        }
+
+        /// <summary>User deletion of all particles.</summary>
+        public void ClearParticles() => ParticleCount = 0;
+
+        /// <summary>Absolute state of a particle.</summary>
+        public void GetParticle(int index, out Vector3D position, out Vector3D velocity)
+        {
+            var h = _host[index];
+            position = _pr[index] + (h?.Position ?? Vector3D.Zero);
+            velocity = _pv[index] + (h?.Velocity ?? Vector3D.Zero);
+        }
+
+        private void SyncParticles()
+        {
+            for (int i = 0; i < ParticleCount; i++)
+            {
+                var h = _host[i];
+                var p = _pr[i] + (h?.Position ?? Vector3D.Zero);
+                _px[i] = (float)p.X; _py[i] = (float)p.Y; _pz[i] = (float)p.Z;
+            }
+            _particleDirty = false;
+        }
+
+        private readonly List<int> _rebased = new();
+
+        // Particle states are relative to the host. Used around changes of the host: first store
+        // absolute states (release), later make them relative to the new host again.
+        private void RehostParticles(CelestialBody body, CelestialBody? into, bool release)
+        {
+            if (release)
+            {
+                _rebased.Clear();
+                for (int i = 0; i < ParticleCount; i++)
+                {
+                    if (_host[i] != body) continue;
+                    _pr[i] += body.Position;
+                    _pv[i] += body.Velocity;
+                    _host[i] = null;
+                    _rebased.Add(i);
+                }
+            }
+            else
+            {
+                foreach (int i in _rebased)
+                {
+                    _host[i] = into;
+                    _pr[i] -= into?.Position ?? Vector3D.Zero;
+                    _pv[i] -= into?.Velocity ?? Vector3D.Zero;
+                }
+                _rebased.Clear();
+                _particleDirty = true;
+            }
+        }
+
+        private void RehostParticles(CelestialBody gone, CelestialBody? into)
+        {
+            var target = into;
+            if (target == null)
+                foreach (var b in _bodies)
+                    if (b != gone && (target == null || b.Mass > target.Mass)) target = b;
+            for (int i = 0; i < ParticleCount; i++)
+            {
+                if (_host[i] != gone) continue;
+                var p = _pr[i] + gone.Position;
+                var v = _pv[i] + gone.Velocity;
+                _host[i] = target;
+                _pr[i] = p - (target?.Position ?? Vector3D.Zero);
+                _pv[i] = v - (target?.Velocity ?? Vector3D.Zero);
+            }
+            _particleDirty = true;
+        }
+
+        private void AccumulateParticles(double dt)
+        {
+            _particleDirty = true;
+            if (ParticleCount == 0) return;
+            _particleLag += dt;
+            if (_particleLag >= ParticleStep) FlushParticles();
+        }
+
+        private struct Perturber { public CelestialBody Body; public Vector3D Position; public double Mass; }
+        private Perturber[] _perturbers = new Perturber[32];
+        private int _perturberCount;
+        private Action<int>? _particleJob;
+        private double _particleDt;
+        private const int Chunk = 512;
+
+        private void FlushParticles()
+        {
+            if (ParticleCount == 0 || _particleLag <= 0) { _particleLag = 0; return; }
+            _perturberCount = 0;
+            foreach (var b in _bodies)
+            {
+                if (b.Mass <= 1e22) continue;
+                if (_perturberCount == _perturbers.Length) Array.Resize(ref _perturbers, _perturberCount * 2);
+                _perturbers[_perturberCount++] = new Perturber { Body = b, Position = b.Position, Mass = b.Mass };
+            }
+            _particleDt = _particleLag;
+            _particleLag = 0;
+            _particleJob ??= ParticleChunk;
+            Parallel.For(0, (ParticleCount + Chunk - 1) / Chunk, _particleJob);
+
+            // Recoil: what a host's gravity gives to massive particles it takes from the host.
+            for (int i = 0; i < ParticleCount; i++)
+            {
+                var host = _host[i];
+                if (host == null || _pm[i] <= 0) continue;
+                host.Recoil += _dv[i] * _pm[i];
+                host.RecoilMass += _pm[i];
+            }
+            foreach (var b in _bodies)
+            {
+                if (b.RecoilMass <= 0) continue;
+                b.Velocity -= b.Recoil / (b.Mass + b.RecoilMass);
+                b.Recoil = Vector3D.Zero;
+                b.RecoilMass = 0;
+            }
+
+            // Particles that hit a body give it their mass and momentum.
+            int n = 0;
+            var central = Central;
+            double far = 0;
+            for (int i = 0; i < ParticleCount; i++)
+            {
+                var sink = _sink[i];
+                if (sink != null)
+                {
+                    _sink[i] = null;
+                    if (_pm[i] > 0)
+                    {
+                        var velocity = _pv[i] + (_host[i]?.Velocity ?? Vector3D.Zero);
+                        double total = sink.Mass + _pm[i];
+                        sink.Velocity = (sink.Velocity * sink.Mass + velocity * _pm[i]) / total;
+                        sink.Mass = total;
+                    }
+                    continue;
+                }
+                if (central != null && _group[i] == ParticleEjecta)
+                {
+                    far = (_pr[i] + (_host[i]?.Position ?? Vector3D.Zero) - central.Position).Magnitude;
+                    if (far > 2000 * Kepler.AU)
+                    {
+                        EscapedMass += _pm[i];
+                        LedgerMomentum += (_pv[i] + (_host[i]?.Velocity ?? Vector3D.Zero)) * _pm[i];
+                        continue;
+                    }
+                }
+                if (n != i)
+                {
+                    _pr[n] = _pr[i]; _pv[n] = _pv[i]; _pa[n] = _pa[i]; _host[n] = _host[i];
+                    _pm[n] = _pm[i]; _group[n] = _group[i]; _sink[n] = null;
+                }
+                n++;
+            }
+            ParticleCount = n;
+            _particleDirty = true;
+        }
+
+        private void ParticleChunk(int chunk)
+        {
+            double dt = _particleDt;
+            int end = Math.Min(ParticleCount, (chunk + 1) * Chunk);
+            for (int i = chunk * Chunk; i < end; i++)
+            {
+                var host = _host[i];
+                if (host == null) { _pr[i] += _pv[i] * dt; _dv[i] = Vector3D.Zero; continue; }
+                var before = _pv[i];
+                var r = _pr[i];
+                var v = _pv[i] + _pa[i] * (0.5 * dt);
+                Kepler.Propagate(Kepler.G * host.Mass, ref r, ref v, dt);
+
+                var pos = host.Position + r;
+                var a = Vector3D.Zero;
+                for (int k = 0; k < _perturberCount; k++)
+                {
+                    var p = _perturbers[k];
+                    if (p.Body == host) continue;
+                    var d = p.Position - pos;
+                    double d2 = d.MagnitudeSquared;
+                    if (d2 < p.Body.Radius * p.Body.Radius && !p.Body.IsCluster) { _sink[i] = p.Body; break; }
+                    a += d * (Kepler.G * p.Mass / (d2 * Math.Sqrt(d2)));
+                    var h = p.Position - host.Position;
+                    double h2 = h.MagnitudeSquared;
+                    // Indirect term: the host is accelerated too.
+                    a -= h * (Kepler.G * p.Mass / (h2 * Math.Sqrt(h2) + 1));
+                }
+                // Inside the host, or falling back on a path that crosses its surface.
+                double r2 = r.MagnitudeSquared, hr = host.IsCluster ? 0 : host.Radius;
+                if (r2 < hr * hr) _sink[i] = host;
+                else if (r2 < 400 * hr * hr)
+                {
+                    double mu = Kepler.G * host.Mass;
+                    Kepler.ToShape(mu, r, v, out double sa, out double se);
+                    if (sa > 0 && sa * (1 - se) < hr && (Vector3D.Dot(r, v) < 0 || 2 * Math.PI * Math.Sqrt(sa * sa * sa / mu) < 2 * dt))
+                        _sink[i] = host;
+                }
+                v += a * (0.5 * dt);
+                _pr[i] = r;
+                _pv[i] = v;
+                _pa[i] = a;
+                _dv[i] = v - before;
+            }
+        }
+
+        /// <summary>Turns a body into a ring of debris particles around <paramref name="primary"/>.</summary>
+        public void DisruptIntoDebris(CelestialBody body, CelestialBody primary, int count, int seed = 1)
+        {
+            var rnd = new Random(seed);
+            bool flat = body.Velocity.Z == primary.Velocity.Z && body.Position.Z == primary.Position.Z;
+            double m = body.Mass / count;
+            Detach(body, primary);
+            for (int i = 0; i < count; i++)
+            {
+                Vector3D o;
+                do o = new Vector3D(rnd.NextDouble() * 2 - 1, rnd.NextDouble() * 2 - 1, flat ? 0 : rnd.NextDouble() * 2 - 1);
+                while (o.MagnitudeSquared > 1);
+                AddParticle(primary, body.Position + o * body.Radius, body.Velocity, ParticleDebris, m);
+            }
+        }
+    }
+}

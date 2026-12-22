@@ -1,0 +1,376 @@
+using System;
+using System.Numerics;
+using System.Threading.Tasks;
+
+namespace Artemis.Planetary
+{
+    /// <summary>
+    /// Octree (quadtree when all z are equal) over float SoA particles, built from Morton keys.
+    /// Provides Barnes-Hut gravity with group walks and box queries. Arrays are reused between
+    /// builds, so a steady particle count causes no further allocation.
+    /// </summary>
+    public sealed class BarnesHutTree
+    {
+        private const int Bits = 18;            // per axis
+        private const int RadixBits = 11;
+        private const int StackSize = 8 * Bits + 8;
+
+        private struct Node
+        {
+            public float MinX, MinY, MinZ, MaxX, MaxY, MaxZ;
+            public float Cx, Cy, Cz, Mass, Size;
+            public int Start, Count, FirstChild, ChildCount;
+        }
+
+        /// <summary>Opening angle: smaller is more accurate and slower.</summary>
+        public float Theta { get; set; } = 0.7f;
+        /// <summary>Maximum particles in a leaf node.</summary>
+        public int LeafSize { get; set; } = 10;
+        /// <summary>Maximum particles in a walk group.</summary>
+        public int GroupSize { get; set; } = 32;
+
+        /// <summary>Number of particles in the last build.</summary>
+        public int Count { get; private set; }
+        /// <summary>Number of walk groups; each is a contiguous range of sorted particles.</summary>
+        public int GroupCount { get; private set; }
+
+        /// <summary>Sorted index to original index.</summary>
+        public int[] Order = Array.Empty<int>();
+        /// <summary>Sorted X positions (padded to the SIMD width).</summary>
+        public float[] SX = Array.Empty<float>();
+        /// <summary>Sorted Y positions.</summary>
+        public float[] SY = Array.Empty<float>();
+        /// <summary>Sorted Z positions.</summary>
+        public float[] SZ = Array.Empty<float>();
+        /// <summary>Sorted masses.</summary>
+        public float[] SM = Array.Empty<float>();
+
+        private long[] _keys = Array.Empty<long>(), _keys2 = Array.Empty<long>();
+        private int[] _order2 = Array.Empty<int>();
+        private readonly int[] _hist = new int[1 << RadixBits];
+        private Node[] _nodes = new Node[64];
+        private int _nodeCount;
+        private int[] _groups = new int[64];
+
+        /// <summary>Range of sorted particles belonging to a walk group.</summary>
+        public void GetGroup(int group, out int start, out int count)
+        {
+            ref var n = ref _nodes[_groups[group]];
+            start = n.Start;
+            count = n.Count;
+        }
+
+        /// <summary>Axis aligned bounds of a walk group.</summary>
+        public void GetGroupBounds(int group, out Vector3 min, out Vector3 max)
+        {
+            ref var n = ref _nodes[_groups[group]];
+            min = new Vector3(n.MinX, n.MinY, n.MinZ);
+            max = new Vector3(n.MaxX, n.MaxY, n.MaxZ);
+        }
+
+        /// <summary>Builds the tree over the first <paramref name="count"/> particles.</summary>
+        public void Build(float[] x, float[] y, float[] z, float[] mass, int count)
+        {
+            Count = count;
+            GroupCount = 0;
+            _nodeCount = 0;
+            if (count == 0) return;
+            int padded = count + Vector<float>.Count;
+            if (SX.Length < padded)
+            {
+                int cap = padded + padded / 4;
+                Order = new int[cap]; _order2 = new int[cap];
+                _keys = new long[cap]; _keys2 = new long[cap];
+                SX = new float[cap]; SY = new float[cap]; SZ = new float[cap]; SM = new float[cap];
+            }
+
+            float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+            float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+            for (int i = 0; i < count; i++)
+            {
+                float px = x[i], py = y[i], pz = z[i];
+                if (px < minX) minX = px;
+                if (px > maxX) maxX = px;
+                if (py < minY) minY = py;
+                if (py > maxY) maxY = py;
+                if (pz < minZ) minZ = pz;
+                if (pz > maxZ) maxZ = pz;
+            }
+            float extent = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
+            float scale = extent > 0 ? ((1 << Bits) - 1) / extent : 0;
+            for (int i = 0; i < count; i++)
+            {
+                _keys[i] = Spread((int)((x[i] - minX) * scale))
+                         | (Spread((int)((y[i] - minY) * scale)) << 1)
+                         | (Spread((int)((z[i] - minZ) * scale)) << 2);
+                Order[i] = i;
+            }
+            Sort(count);
+            for (int s = 0; s < count; s++)
+            {
+                int i = Order[s];
+                SX[s] = x[i]; SY[s] = y[i]; SZ[s] = z[i]; SM[s] = mass[i];
+            }
+            for (int s = count; s < count + Vector<float>.Count; s++) SX[s] = SY[s] = SZ[s] = SM[s] = 0;
+
+            _nodeCount = 1;
+            BuildNode(0, 0, count, 3 * (Bits - 1), false);
+        }
+
+        private static long Spread(int value)
+        {
+            long v = Math.Min(Math.Max(value, 0), (1 << Bits) - 1);
+            v = (v | (v << 32)) & 0x1f00000000ffffL;
+            v = (v | (v << 16)) & 0x1f0000ff0000ffL;
+            v = (v | (v << 8)) & 0x100f00f00f00f00fL;
+            v = (v | (v << 4)) & 0x10c30c30c30c30c3L;
+            v = (v | (v << 2)) & 0x1249249249249249L;
+            return v;
+        }
+
+        private void Sort(int count)
+        {
+            long[] keys = _keys, keys2 = _keys2;
+            int[] order = Order, order2 = _order2;
+            for (int shift = 0; shift < 3 * Bits; shift += RadixBits)
+            {
+                Array.Clear(_hist, 0, _hist.Length);
+                for (int i = 0; i < count; i++) _hist[(int)(keys[i] >> shift) & ((1 << RadixBits) - 1)]++;
+                int sum = 0;
+                for (int b = 0; b < _hist.Length; b++) { int c = _hist[b]; _hist[b] = sum; sum += c; }
+                for (int i = 0; i < count; i++)
+                {
+                    int p = _hist[(int)(keys[i] >> shift) & ((1 << RadixBits) - 1)]++;
+                    keys2[p] = keys[i];
+                    order2[p] = order[i];
+                }
+                var tk = keys; keys = keys2; keys2 = tk;
+                var to = order; order = order2; order2 = to;
+            }
+            _keys = keys; _keys2 = keys2; Order = order; _order2 = order2;
+        }
+
+        private void BuildNode(int index, int start, int count, int shift, bool inGroup)
+        {
+            // Skip levels where every particle falls in the same octant.
+            while (shift >= 0 && ((_keys[start] ^ _keys[start + count - 1]) >> shift) == 0) shift -= 3;
+
+            bool leaf = count <= LeafSize || shift < 0;
+            if (!inGroup && (count <= GroupSize || leaf))
+            {
+                if (GroupCount == _groups.Length) Array.Resize(ref _groups, _groups.Length * 2);
+                _groups[GroupCount++] = index;
+                inGroup = true;
+            }
+
+            float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+            float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+            float m = 0, cx = 0, cy = 0, cz = 0;
+            int firstChild = 0, childCount = 0;
+
+            if (leaf)
+            {
+                for (int s = start; s < start + count; s++)
+                {
+                    float px = SX[s], py = SY[s], pz = SZ[s], pm = SM[s];
+                    minX = Math.Min(minX, px); maxX = Math.Max(maxX, px);
+                    minY = Math.Min(minY, py); maxY = Math.Max(maxY, py);
+                    minZ = Math.Min(minZ, pz); maxZ = Math.Max(maxZ, pz);
+                    m += pm; cx += pm * px; cy += pm * py; cz += pm * pz;
+                }
+            }
+            else
+            {
+                Span<int> starts = stackalloc int[9];
+                int end = start + count;
+                int at = start;
+                while (at < end)
+                {
+                    starts[childCount++] = at;
+                    long prefix = _keys[at] >> shift;
+                    int lo = at + 1, hi = end;
+                    while (lo < hi)
+                    {
+                        int mid = (lo + hi) >> 1;
+                        if ((_keys[mid] >> shift) == prefix) lo = mid + 1; else hi = mid;
+                    }
+                    at = lo;
+                }
+                starts[childCount] = end;
+                firstChild = _nodeCount;
+                _nodeCount += childCount;
+                if (_nodeCount > _nodes.Length) Array.Resize(ref _nodes, Math.Max(_nodeCount, _nodes.Length * 2));
+                for (int c = 0; c < childCount; c++)
+                    BuildNode(firstChild + c, starts[c], starts[c + 1] - starts[c], shift - 3, inGroup);
+                for (int c = 0; c < childCount; c++)
+                {
+                    ref var ch = ref _nodes[firstChild + c];
+                    minX = Math.Min(minX, ch.MinX); maxX = Math.Max(maxX, ch.MaxX);
+                    minY = Math.Min(minY, ch.MinY); maxY = Math.Max(maxY, ch.MaxY);
+                    minZ = Math.Min(minZ, ch.MinZ); maxZ = Math.Max(maxZ, ch.MaxZ);
+                    m += ch.Mass; cx += ch.Mass * ch.Cx; cy += ch.Mass * ch.Cy; cz += ch.Mass * ch.Cz;
+                }
+            }
+
+            if (m > 0) { cx /= m; cy /= m; cz /= m; }
+            else { cx = 0.5f * (minX + maxX); cy = 0.5f * (minY + maxY); cz = 0.5f * (minZ + maxZ); }
+
+            ref var node = ref _nodes[index];
+            node.MinX = minX; node.MinY = minY; node.MinZ = minZ;
+            node.MaxX = maxX; node.MaxY = maxY; node.MaxZ = maxZ;
+            node.Cx = cx; node.Cy = cy; node.Cz = cz; node.Mass = m;
+            node.Size = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
+            node.Start = start; node.Count = count;
+            node.FirstChild = firstChild; node.ChildCount = childCount;
+        }
+
+        /// <summary>Growable per-thread work list.</summary>
+        internal sealed class Scratch
+        {
+            public float[] X = new float[1024], Y = new float[1024], Z = new float[1024], M = new float[1024];
+            public int[] Index = new int[1024];
+            public int Count;
+
+            public void EnsureRoom(int extra)
+            {
+                int need = Count + extra + Vector<float>.Count;
+                if (need <= X.Length) return;
+                int cap = Math.Max(need, X.Length * 2);
+                Array.Resize(ref X, cap); Array.Resize(ref Y, cap); Array.Resize(ref Z, cap);
+                Array.Resize(ref M, cap); Array.Resize(ref Index, cap);
+            }
+        }
+
+        [ThreadStatic] private static Scratch? _scratch;
+        internal static Scratch ThreadScratch => _scratch ??= new Scratch();
+
+        /// <summary>
+        /// Gravity on the particles of one group, written in sorted order. The potential is per
+        /// unit mass. <paramref name="softening"/> is the Plummer length.
+        /// </summary>
+        public void GroupGravity(int group, float g, float softening, float[] ax, float[] ay, float[] az, float[]? potential)
+        {
+            var list = ThreadScratch;
+            list.Count = 0;
+            var target = _nodes[_groups[group]];
+            float bx = 0.5f * (target.MinX + target.MaxX), by = 0.5f * (target.MinY + target.MaxY), bz = 0.5f * (target.MinZ + target.MaxZ);
+            float ex = 0.5f * (target.MaxX - target.MinX), ey = 0.5f * (target.MaxY - target.MinY), ez = 0.5f * (target.MaxZ - target.MinZ);
+            float invTheta = 1f / Math.Max(Theta, 0.05f);
+
+            Span<int> stack = stackalloc int[StackSize];
+            int top = 0;
+            stack[top++] = 0;
+            while (top > 0)
+            {
+                ref var n = ref _nodes[stack[--top]];
+                float dx = Math.Max(Math.Abs(n.Cx - bx) - ex, 0);
+                float dy = Math.Max(Math.Abs(n.Cy - by) - ey, 0);
+                float dz = Math.Max(Math.Abs(n.Cz - bz) - ez, 0);
+                float ox = n.Cx - 0.5f * (n.MinX + n.MaxX), oy = n.Cy - 0.5f * (n.MinY + n.MaxY), oz = n.Cz - 0.5f * (n.MinZ + n.MaxZ);
+                float open = n.Size * invTheta + (float)Math.Sqrt(ox * ox + oy * oy + oz * oz);
+                if (dx * dx + dy * dy + dz * dz > open * open)
+                {
+                    list.EnsureRoom(1);
+                    int k = list.Count++;
+                    list.X[k] = n.Cx; list.Y[k] = n.Cy; list.Z[k] = n.Cz; list.M[k] = n.Mass;
+                }
+                else if (n.ChildCount == 0)
+                {
+                    list.EnsureRoom(n.Count);
+                    Array.Copy(SX, n.Start, list.X, list.Count, n.Count);
+                    Array.Copy(SY, n.Start, list.Y, list.Count, n.Count);
+                    Array.Copy(SZ, n.Start, list.Z, list.Count, n.Count);
+                    Array.Copy(SM, n.Start, list.M, list.Count, n.Count);
+                    list.Count += n.Count;
+                }
+                else
+                {
+                    for (int c = 0; c < n.ChildCount; c++) stack[top++] = n.FirstChild + c;
+                }
+            }
+
+            int width = Vector<float>.Count;
+            int count = list.Count;
+            list.EnsureRoom(width);
+            for (int k = count; k < count + width; k++) { list.X[k] = list.Y[k] = list.Z[k] = list.M[k] = 0; }
+
+            float eps2 = Math.Max(softening * softening, 1e-12f);
+            var veps = new Vector<float>(eps2);
+            float invEps = 1f / (float)Math.Sqrt(eps2);
+            for (int s = target.Start; s < target.Start + target.Count; s++)
+            {
+                var px = new Vector<float>(SX[s]);
+                var py = new Vector<float>(SY[s]);
+                var pz = new Vector<float>(SZ[s]);
+                var sx = Vector<float>.Zero; var sy = Vector<float>.Zero; var sz = Vector<float>.Zero; var sp = Vector<float>.Zero;
+                for (int k = 0; k < count; k += width)
+                {
+                    var dx = new Vector<float>(list.X, k) - px;
+                    var dy = new Vector<float>(list.Y, k) - py;
+                    var dz = new Vector<float>(list.Z, k) - pz;
+                    var r2 = dx * dx + dy * dy + dz * dz + veps;
+                    var inv = Vector<float>.One / Vector.SquareRoot(r2);
+                    var mi = new Vector<float>(list.M, k) * inv;
+                    var mi3 = mi * inv * inv;
+                    sx += dx * mi3; sy += dy * mi3; sz += dz * mi3; sp += mi;
+                }
+                ax[s] = g * Vector.Dot(sx, Vector<float>.One);
+                ay[s] = g * Vector.Dot(sy, Vector<float>.One);
+                az[s] = g * Vector.Dot(sz, Vector<float>.One);
+                if (potential != null) potential[s] = -g * (Vector.Dot(sp, Vector<float>.One) - SM[s] * invEps);
+            }
+        }
+
+        /// <summary>Collects the sorted indices and positions of all particles inside the box.</summary>
+        internal void QueryBox(Vector3 min, Vector3 max, Scratch list)
+        {
+            list.Count = 0;
+            if (_nodeCount == 0) return;
+            Span<int> stack = stackalloc int[StackSize];
+            int top = 0;
+            stack[top++] = 0;
+            while (top > 0)
+            {
+                ref var n = ref _nodes[stack[--top]];
+                if (n.MinX > max.X || n.MaxX < min.X || n.MinY > max.Y || n.MaxY < min.Y || n.MinZ > max.Z || n.MaxZ < min.Z) continue;
+                if (n.ChildCount == 0)
+                {
+                    list.EnsureRoom(n.Count);
+                    for (int s = n.Start; s < n.Start + n.Count; s++)
+                    {
+                        float x = SX[s], y = SY[s], z = SZ[s];
+                        if (x < min.X || x > max.X || y < min.Y || y > max.Y || z < min.Z || z > max.Z) continue;
+                        int k = list.Count++;
+                        list.Index[k] = s; list.X[k] = x; list.Y[k] = y; list.Z[k] = z;
+                    }
+                }
+                else
+                {
+                    for (int c = 0; c < n.ChildCount; c++) stack[top++] = n.FirstChild + c;
+                }
+            }
+        }
+
+        private float _g, _softening;
+        private float[] _ax = Array.Empty<float>(), _ay = Array.Empty<float>(), _az = Array.Empty<float>(), _pot = Array.Empty<float>();
+        private Action<int>? _walk;
+
+        /// <summary>Parallel gravity for all built particles, written in original particle order.</summary>
+        public void ComputeAccelerations(float g, float softening, float[] ax, float[] ay, float[] az, float[]? potential = null)
+        {
+            if (_ax.Length < Count)
+            {
+                _ax = new float[Order.Length]; _ay = new float[Order.Length]; _az = new float[Order.Length]; _pot = new float[Order.Length];
+            }
+            _g = g; _softening = softening;
+            _walk ??= i => GroupGravity(i, _g, _softening, _ax, _ay, _az, _pot);
+            Parallel.For(0, GroupCount, _walk);
+            for (int s = 0; s < Count; s++)
+            {
+                int i = Order[s];
+                ax[i] = _ax[s]; ay[i] = _ay[s]; az[i] = _az[s];
+                if (potential != null) potential[i] = _pot[s];
+            }
+        }
+    }
+}
