@@ -48,6 +48,8 @@ A high-performance, multi-threaded physics engine for C# with GPU acceleration, 
 - [Slope Stability](#slope-stability)
 - [API Reference](#api-reference)
 - [Planetary systems and impacts](#planetary-systems-and-impacts)
+
+- [Planet surfaces](#planet-surfaces)
 - [Testing](#testing)
 - [Citation](#citation)
 - [Author](#author)
@@ -2297,6 +2299,60 @@ hydrostatic initial bodies with iron core, mantle, crust, water/ice, gas and ste
 * The stand-in body of a cluster is driven by its particles: edits of its mass or radius are overwritten.
 * Climate, stellar evolution, tides and mass transfer are order of magnitude models.
 * Building a body relaxes it first, so a collision with many particles pauses for a moment when it starts.
+
+## Planet surfaces
+
+`Artemis.Planetary.Surface` models the surface and climate of one planet or moon on a latitude-longitude grid
+(default 256x128) and generates random planets. All quantities are SI. It takes plain numbers as input and has no
+dependency on the N-body code.
+
+```csharp
+using Artemis.Planetary.Surface;
+
+using var earth = new PlanetSurface(6.371e6);
+earth.SetHeightMap(samples, 2048, 1024, -9853.3, 6643.3);   // equirectangular, north up, lon -180..180
+earth.SetEarthLike();                                        // air, sea level, one Sun at 1 AU
+
+earth.Step(3600);                                            // seconds to millennia per call
+earth.ApplyImpact(PlanetSurface.DirectionFromLatLon(0.37, -1.56), 1e24, 7000, 2700);
+earth.FillRenderMaps(rgba, heightDelta);                     // R ice, G glow, B vegetation, A cloud
+Console.WriteLine(earth.Globals.MeanTemperature);
+
+var planet = PlanetGenerator.Generate(new PlanetGenerationOptions { Seed = 7, Archetype = PlanetArchetype.EarthLike });
+using var surface = planet.CreateSurface();
+var system = PlanetGenerator.GenerateSystem(seed: 42);       // star, planets, moons
+```
+
+### What is simulated
+* Energy balance: Stefan-Boltzmann emission, up to 8 stars, day/night from rotation, seasons or annual mean from
+  obliquity, heat capacity of ocean, ice, soil and air, implicit horizontal transport (stable for any time step).
+* Greenhouse from the partial pressures of CO2, CH4, H2 and water vapour; runaway greenhouse; a steam atmosphere
+  limit of 280 W/m2 so magma-era atmospheres can rain out again.
+* Ice caps, sea ice, snowball bistability, evaporation and precipitation with water mass conserved, gases freezing
+  out in deep cold, thermal and stellar-wind escape shielded by a dynamo field, magma oceans and re-crusting.
+* Impacts: Collins et al. (2005) crater scaling, volume-conserving ejecta, melt, thermal pulse, dust veil, wildfire,
+  air loss, and tsunamis solved with finite-volume shallow water (local inertial form).
+* Volcanism, silicate weathering, simplified plate uplift, vegetation and fire with a closed CO2/O2 budget.
+* Editing while running (`AddWater`, `AddGas`, `RaiseTerrain`, `PaintTemperature`, `AddLava`, `AddIce`, `AddDust`,
+  `AddBiomass`, `Ignite`, writable field spans, `Environment`), `Save`/`Restore`, and a `Ledger()` of all masses.
+
+### Generator
+`PlanetGenerator.Generate` is deterministic for a seed and options, independent of the thread count, seamless and
+free of polar pinching. It returns height (m), albedo, optional roughness and emission maps up to 2048x1024, rings,
+physical parameters (mass-radius relation, gravity, atmosphere retention, water state) and a name. `GenerateAsync`
+takes a `CancellationToken`. `RandomFor(luminosity, distanceAu, seed)` picks a plausible type and
+`GenerateSystem(seed)` returns a star with Hill-stable planets and moons as plain data.
+
+### Simplifications
+* The radiative transfer is grey; optical depths are calibrated on Venus, Earth and Mars and are not spectral.
+* No winds or ocean currents: heat moves by diffusion, rain follows fixed circulation belts and local slopes.
+  Water vapour and other gases are global reservoirs.
+* A "cell" is about 150 km on Earth. Smaller craters keep their volume but are spread over a cell; use `Craters`
+  to draw sharp decals. Lakes settle to the common sea level.
+* Shallow water omits momentum advection and Coriolis force, and floors the zonal spacing near the poles. At most
+  6 substeps run per call, so with long steps the wave lags simulated time.
+* Plates do not move terrain around; they only raise and lower their boundaries.
+* Gas giants have no surface: `CreateSurface` models the 1 bar level as if it were one.
 
 ## Testing
 
