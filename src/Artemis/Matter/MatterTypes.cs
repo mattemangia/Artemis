@@ -56,6 +56,33 @@ namespace Artemis.Matter
         public Vector3 Wind { get; set; }
         /// <summary>Temperature of the surroundings, K.</summary>
         public float AmbientTemperature { get; set; } = 293f;
+        /// <summary>
+        /// A <see cref="SoundSpeedLimit"/> at which a structure holds up under its own
+        /// weight. Stiffness is capped by that speed, so beams sag and slender walls
+        /// buckle when it is too low; cost per simulated second grows in proportion.
+        /// The density of the structure cancels out; <paramref name="loadRatio"/> says
+        /// how much weight a member carries compared with its own.
+        /// </summary>
+        /// <param name="height">Total height, m.</param>
+        /// <param name="thinnestMember">Thickness of the thinnest load bearing part, m.</param>
+        /// <param name="longestSpan">Longest unsupported horizontal stretch, m (0 if none).</param>
+        /// <param name="loadRatio">Carried weight over own weight.</param>
+        /// <param name="gravity">m/s^2.</param>
+        public static float SuggestSoundSpeedLimit(float height, float thinnestMember, float longestSpan = 0f, float loadRatio = 3f,
+            float gravity = 9.81f)
+        {
+            double t = Math.Max(1e-4, thinnestMember), h = Math.Max(0, height), span = Math.Max(0, longestSpan);
+            double weight = Math.Abs(gravity) * (1.0 + Math.Max(0, loadRatio));
+            double buckling = 5 * weight * h * h * h / (t * t);      // Euler, free top
+            double sag = 50 * weight * span * span * span / (t * t); // deflection under about 0.5 % of the span
+            return (float)Math.Min(3000, Math.Max(150, Math.Sqrt(Math.Max(buckling, sag))));
+        }
+
+        /// <summary>
+        /// Uses vector instructions for bonds where the processor has them. Off gives
+        /// the scalar solver, which differs only by rounding.
+        /// </summary>
+        public bool UseSimd { get; set; } = true;
         /// <summary>Worker threads; 0 uses one per core.</summary>
         public int Threads { get; set; }
     }

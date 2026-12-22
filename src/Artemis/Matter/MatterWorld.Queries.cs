@@ -14,7 +14,7 @@ namespace Artemis.Matter
         internal long Steps;
         internal float MaxSpeed, GasSpeed, NextDetonation;
         internal bool ListDirty, AnySoft;
-        internal int[] Free = Array.Empty<int>(), Fresh = Array.Empty<int>(), Used = Array.Empty<int>();
+        internal int[] Free = Array.Empty<int>(), Fresh = Array.Empty<int>(), Exposed = Array.Empty<int>(), Used = Array.Empty<int>();
         internal Array Detonations = null!;
         internal object[] Bodies = Array.Empty<object>(), Joints = Array.Empty<object>();
         internal MatterLedger Ledger;
@@ -212,7 +212,7 @@ namespace Artemis.Matter
         {
             _node, _next, _mat, _mx, _state, _body, _uid, _nBonds, _nBonds0, _quiet, _mass, _invMass, _heatCapacity, _soft,
             _detTime, _fuel, _age, _bonds, _chunkAwake, _head, _gridNext, _gridPrev, _bucket, _cell, _contacts, _contactCount,
-            _refX, _refY, _refZ,
+            _refX, _refY, _refZ, _cracked,
         };
 
         // Elements of each state array that are meaningful for the current particle count.
@@ -244,7 +244,7 @@ namespace Artemis.Matter
             {
                 Owner = this, Arrays = copy, Count = _count, AwakeCount = _awakeCount, NextUid = _nextUid, GasCount = _gasCount,
                 NextJoint = _nextJoint, Time = _time, Steps = _steps, MaxSpeed = _maxSpeed, GasSpeed = _gasSpeed,
-                NextDetonation = _nextDetonation, ListDirty = _listDirty, AnySoft = _anySoft, Free = _free.ToArray(), Fresh = _fresh.ToArray(),
+                NextDetonation = _nextDetonation, ListDirty = _listDirty, AnySoft = _anySoft, Free = _free.ToArray(), Fresh = _fresh.ToArray(), Exposed = _exposed.ToArray(),
                 Used = _used.ToArray(), Detonations = detonations, Bodies = bodies, Joints = joints, Ledger = _ledger, Ignored = System.Linq.Enumerable.ToArray(_ignored),
             };
         }
@@ -276,6 +276,8 @@ namespace Artemis.Matter
             for (int k = snapshot.Free.Length - 1; k >= 0; k--) _free.Push(snapshot.Free[k]);
             _fresh.Clear();
             _fresh.AddRange(snapshot.Fresh);
+            _exposed.Clear();
+            _exposed.AddRange(snapshot.Exposed);
             _used.Clear();
             _local.Clear();
             foreach (int global in snapshot.Used) { _local[global] = _used.Count; _used.Add(global); }

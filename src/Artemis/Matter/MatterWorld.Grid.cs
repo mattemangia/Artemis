@@ -16,6 +16,7 @@ namespace Artemis.Matter
         private int[] _contactCount = Array.Empty<int>();
         private float[] _refX = Array.Empty<float>(), _refY = Array.Empty<float>(), _refZ = Array.Empty<float>();
         private readonly System.Collections.Generic.List<int> _fresh = new System.Collections.Generic.List<int>();
+        private readonly System.Collections.Generic.List<int> _exposed = new System.Collections.Generic.List<int>();
         private int _bucketMask;
         private float _inverseCell;
         private bool _listDirty;
@@ -120,6 +121,29 @@ namespace Artemis.Matter
             }
         }
 
+        // A particle with all its lattice neighbours bonded is walled in: nothing can
+        // touch it without first breaking a bond, so it needs no contact list.
+        private int FullBonds => _dim == 2 ? 6 : 12;
+
+        // Gas reaches two layers deep, so while there is any, everyone keeps a list.
+        private bool Interior(int i) => _nBonds[i] >= FullBonds && _gasCount == 0;
+
+        // Particles that have just lost a neighbour: find what they can touch and
+        // tell the other side, without rebuilding everyone's list.
+        private void FindExposed()
+        {
+            foreach (int i in _exposed)
+            {
+                if (!IsAwake(_state[i])) continue;
+                GridUpdate(i);
+                _refX[i] = (float)_node[i].X; _refY[i] = (float)_node[i].Y; _refZ[i] = (float)_node[i].Z;
+                FindContacts(i);
+                for (int s = 0; s < _contactCount[i]; s++)
+                    AddContact(_contacts[i * _maxContacts + s], i);
+            }
+            _exposed.Clear();
+        }
+
         // Rebuilds the lists of every awake particle.
         private void RebuildNeighbours()
         {
@@ -134,9 +158,10 @@ namespace Artemis.Matter
                     _refX[i] = (float)_node[i].X; _refY[i] = (float)_node[i].Y; _refZ[i] = (float)_node[i].Z;
                 }
             }
-            _workers.Run(_neighbourChunk, _activeCount);
+            _workers.Run(_neighbourChunk, _activeCount, Helpers);
             _listDirty = false;
             _fresh.Clear();
+            _exposed.Clear();
         }
 
         private void NeighbourChunk(int index)
@@ -149,6 +174,11 @@ namespace Artemis.Matter
 
         private void FindContacts(int i)
         {
+            if (Interior(i))
+            {
+                _contactCount[i] = 0;
+                return;
+            }
             double x = _node[i].X, y = _node[i].Y, z = _node[i].Z;
             int cx = CellOf(x), cy = CellOf(y), cz = _dim == 3 ? CellOf(z) : 0;
             bool gas = (_state[i] & GasBit) != 0;
@@ -169,7 +199,7 @@ namespace Artemis.Matter
                             float r2 = ex * ex + ey * ey + ez * ez;
                             bool otherGas = (_state[j] & GasBit) != 0;
                             float range = gas ? (otherGas ? gasGas : gasSolid) : (otherGas ? gasSolid : solidRange);
-                            if (r2 < range * range && n < _maxContacts && !Bonded(i, j)
+                            if (r2 < range * range && n < _maxContacts && !Interior(j) && !Bonded(i, j)
                                 && (_ignored.Count == 0 || !_ignored.Contains(BodyPair(_body[i], _body[j]))))
                                 _contacts[first + n++] = j;
                         }

@@ -180,3 +180,136 @@ public class MatterEditTests
         Assert.All(w.X.ToArray(), v => Assert.True(float.IsFinite(v)));
     }
 }
+
+public class MatterTransformAndGlassTests
+{
+    private static MatterWorld World(int dim, float h = 0.04f, float c = 200) => new(new MatterWorldSettings
+    {
+        Dimensions = dim, Spacing = h, SoundSpeedLimit = c, Capacity = 30000, AirDensity = 0,
+    });
+
+    private static MatterMaterial M(string id) => MatterMaterials.ById(id);
+
+    private static void Run(MatterWorld w, float seconds)
+    {
+        float target = w.Time + seconds;
+        while (w.Time < target - seconds * 1e-3f) w.Advance(target - w.Time, 4000);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void TransformBody_KeepsStrainAndDamage(int dim)
+    {
+        using var w = World(dim);
+        w.Settings.Gravity = Vector3.Zero;
+        int bar = w.AddBody(new BoxShape(0.8f, 0.16f, 0.16f), M("copper"), new Vector3(0, 1, 0), Quaternion.Identity, Vector3.Zero);
+        w.ApplyImpulse(new Vector3(0.4f, 1, 0), 0.15f, new Vector3(0, -1, 0) * (dim == 2 ? 30 : 100));
+        Run(w, 0.02f);
+        double elastic = w.GetEnergies().Elastic;
+        float damage = w.Damage.ToArray().Sum();
+        MatterVector momentum = w.TotalMomentum();
+        Assert.True(elastic > 0);
+
+        var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 1.3f);
+        Vector3 before = w.GetBodyStats(bar).CenterOfMass;
+        var pivot = new Vector3(0.5f, 1, 0);
+        var shift = new Vector3(2, 3, 0);
+        w.TransformBody(bar, turn, pivot, shift);
+
+        Assert.Equal(elastic, w.GetEnergies().Elastic, elastic * 1e-3);
+        Assert.Equal(damage, w.Damage.ToArray().Sum(), 4);
+        Vector3 expected = Vector3.Transform(before - pivot, turn) + pivot + shift;
+        Assert.True(Vector3.Distance(expected, w.GetBodyStats(bar).CenterOfMass) < 1e-3f);
+        Vector3 rotated = Vector3.Transform(new Vector3((float)momentum.X, (float)momentum.Y, (float)momentum.Z), turn);
+        Assert.Equal(rotated.X, w.TotalMomentum().X, 2);
+        Assert.Equal(rotated.Y, w.TotalMomentum().Y, 2);
+        Run(w, 0.02f);
+        Assert.Equal(1, w.CountFragments(bar));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void TransformBody_PinToTheWorldMovesWithTheBody(int dim)
+    {
+        using var w = World(dim);
+        int bar = w.AddBody(new BoxShape(0.6f, 0.12f, 0.12f), M("steel_mild"), new Vector3(0, 2, 0), Quaternion.Identity, Vector3.Zero);
+        int pin = w.AddPin(-1, bar, new Vector3(-0.26f, 2, 0));
+        Run(w, 0.1f);
+        var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -1.5708f);
+        w.TransformBody(bar, turn, new Vector3(0, 2, 0), new Vector3(3, 0, 0));
+        MatterJoint joint = w.Joints.Single(j => j.Id == pin);
+        Assert.True(Vector3.Distance(joint.PointA, joint.PointB) < 0.03f);
+        Vector3 anchor = joint.PointA;
+        Run(w, 0.4f);
+        Assert.False(joint.Broken);
+        Assert.True(Vector3.Distance(anchor, joint.PointB) < 0.05f, $"{anchor} {joint.PointB}");
+        Assert.InRange(Vector3.Distance(anchor, w.GetBodyStats(bar).CenterOfMass), 0.2f, 0.32f);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Glass_StruckByAStone_ShattersAndConservesMass(int dim)
+    {
+        using var w = World(dim, 0.01f, 300);
+        float tall = dim == 2 ? 0.6f : 0.4f;
+        int pane = w.AddBody(new BoxShape(0.02f, tall, 0.3f), M("glass"), new Vector3(0, 0.6f, 0), Quaternion.Identity, Vector3.Zero);
+        foreach (float y in new[] { 0.6f - tall / 2 - 0.02f, 0.6f + tall / 2 + 0.02f })
+        {
+            int frame = w.AddBody(new BoxShape(0.04f, 0.04f, 0.3f), M("steel_mild"), new Vector3(0, y, 0), Quaternion.Identity, Vector3.Zero, true);
+            w.Weld(frame, pane);
+        }
+        w.AddBody(new SphereShape(0.05f), M("granite"), new Vector3(-0.1f, 0.6f, 0), Quaternion.Identity, new Vector3(20, 0, 0));
+        double mass = w.TotalMass();
+        Assert.Equal(1, w.CountFragments(pane));
+        Run(w, 0.08f);
+        Assert.True(w.CountFragments(pane) >= (dim == 2 ? 12 : 30), $"{w.CountFragments(pane)}");
+        Assert.Equal(mass, w.TotalMass(), 6);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Simd_MatchesTheScalarSolver(int dim)
+    {
+        float[] Positions(bool simd)
+        {
+            using var w = World(dim);
+            w.Settings.UseSimd = simd;
+            w.AddBody(new BoxShape(0.5f, 0.3f, 0.3f), M("steel_mild"), new Vector3(0, 0.3f, 0), Quaternion.Identity, new Vector3(0, -3, 0));
+            Run(w, 0.02f);
+            return w.X.ToArray().Concat(w.Y.ToArray()).ToArray();
+        }
+        float[] a = Positions(true), b = Positions(false);
+        for (int i = 0; i < a.Length; i++) Assert.InRange(a[i] - b[i], -2e-4f, 2e-4f);
+    }
+}
+
+public class MatterStructureTests
+{
+    [Fact]
+    public void SuggestedSoundSpeed_HoldsAHouseUp()
+    {
+        const float height = 2.9f, thinnest = 0.12f, span = 1.8f;
+        float c = MatterWorldSettings.SuggestSoundSpeedLimit(height, thinnest, span);
+        Assert.InRange(c, 700f, 1100f);
+        using var w = new MatterWorld(new MatterWorldSettings { Dimensions = 2, Spacing = 0.04f, SoundSpeedLimit = c, Capacity = 10000 });
+        int Box(string m, float x, float y, float width, float tall) =>
+            w.AddBody(new BoxShape(width, tall), MatterMaterials.ById(m), new Vector3(x, y, 0), Quaternion.Identity, Vector3.Zero);
+        var posts = new List<int>();
+        for (int floor = 0; floor < 3; floor++)
+        {
+            float y0 = floor * 0.93f + 0.005f;
+            posts.Add(Box("brick", -0.9f, y0 + 0.4f, 0.2f, 0.8f));
+            posts.Add(Box("brick", 0.9f, y0 + 0.4f, 0.2f, 0.8f));
+            Box("pine", 0, y0 + 0.865f, 2.2f, 0.12f);
+        }
+        int roof = Box("concrete", 0, 2.92f, 1.2f, 0.25f);
+        float start = w.GetBodyStats(roof).CenterOfMass.Y;
+        while (w.Time < 0.6f - 1e-4f) w.Advance(0.6f - w.Time, 4000);
+        Assert.InRange(w.GetBodyStats(roof).CenterOfMass.Y, start - 0.12f, start + 0.01f);
+        Assert.True(posts.Average(p => (float)w.CountFragments(p)) < 4f);
+    }
+}

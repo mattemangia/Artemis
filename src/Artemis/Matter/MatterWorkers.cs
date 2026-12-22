@@ -9,7 +9,10 @@ namespace Artemis.Matter
         private readonly Thread[] _threads;
         private readonly ManualResetEventSlim[] _wake;
         private Action<int> _job = _ => { };
-        private int _chunks, _next, _pending;
+        // generation (24 bits) | chunk count (20) | next chunk (20): one word, so a
+        // thread that wakes late can never claim work from a job that has ended.
+        private long _ticket;
+        private int _completed;
         private Exception? _error;
         private volatile bool _stop;
 
@@ -26,22 +29,32 @@ namespace Artemis.Matter
             }
         }
 
-        public void Run(Action<int> job, int chunks)
+        /// <summary>
+        /// Runs the job for every index, with at most <paramref name="helpers"/> other
+        /// threads. The caller only ever waits for indices already being worked on,
+        /// never for a thread that has not woken up.
+        /// </summary>
+        public void Run(Action<int> job, int chunks, int helpers)
         {
-            if (chunks <= 1 || _threads.Length == 0)
+            helpers = Math.Min(helpers, Math.Min(_threads.Length, chunks - 1));
+            if (helpers <= 0)
             {
                 for (int i = 0; i < chunks; i++) job(i);
                 return;
             }
             _job = job;
-            _chunks = chunks;
-            _next = 0;
-            int helpers = Math.Min(_threads.Length, chunks - 1);
-            Volatile.Write(ref _pending, helpers);
+            Volatile.Write(ref _completed, 0);
+            long generation = (Volatile.Read(ref _ticket) >> 40) + 1;
+            Interlocked.Exchange(ref _ticket, (generation << 40) | ((long)chunks << 20));
             for (int i = 0; i < helpers; i++) _wake[i].Set();
             Work();
             var spin = new SpinWait();
-            while (Volatile.Read(ref _pending) != 0) spin.SpinOnce();
+            while (Volatile.Read(ref _completed) != chunks)
+            {
+                // Never Sleep(1): a millisecond is many substeps.
+                if (spin.NextSpinWillYield) Thread.Yield();
+                else spin.SpinOnce();
+            }
             if (_error != null)
             {
                 var error = _error;
@@ -52,18 +65,22 @@ namespace Artemis.Matter
 
         private void Work()
         {
-            try
+            while (true)
             {
-                while (true)
+                long ticket = Volatile.Read(ref _ticket);
+                int next = (int)(ticket & 0xFFFFF), chunks = (int)((ticket >> 20) & 0xFFFFF);
+                if (next >= chunks) return;
+                Action<int> job = _job;
+                if (Interlocked.CompareExchange(ref _ticket, ticket + 1, ticket) != ticket) continue;
+                try
                 {
-                    int chunk = Interlocked.Increment(ref _next) - 1;
-                    if (chunk >= _chunks) break;
-                    _job(chunk);
+                    job(next);
                 }
-            }
-            catch (Exception e)
-            {
-                _error = e;
+                catch (Exception e)
+                {
+                    _error = e;
+                }
+                Interlocked.Increment(ref _completed);
             }
         }
 
@@ -75,7 +92,6 @@ namespace Artemis.Matter
                 wake.Reset();
                 if (_stop) return;
                 Work();
-                Interlocked.Decrement(ref _pending);
             }
         }
 

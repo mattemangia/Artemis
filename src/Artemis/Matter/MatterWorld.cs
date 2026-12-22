@@ -63,6 +63,7 @@ namespace Artemis.Matter
         private Node[] _node, _next;
         private readonly ushort[] _mat, _mx;           // registry index, world local index
         private readonly byte[] _state;
+        private readonly bool[] _cracked;
         private readonly int[] _body, _uid, _nBonds, _nBonds0, _quiet;
         private readonly float[] _mass, _invMass, _heatCapacity, _soft, _detTime, _fuel, _age;
         private readonly Bond[] _bonds;
@@ -99,6 +100,7 @@ namespace Artemis.Matter
             _mat = new ushort[_capacity];
             _mx = new ushort[_capacity];
             _state = new byte[_capacity];
+            _cracked = new bool[_capacity];
             _body = new int[_capacity];
             _uid = new int[_capacity];
             _nBonds = new int[_capacity];

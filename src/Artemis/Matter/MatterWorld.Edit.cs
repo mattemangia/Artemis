@@ -142,6 +142,85 @@ namespace Artemis.Matter
                 if (Within(i, center, radius)) Kick(i, Vector3.Lerp(Velocity(i), wanted, Math.Min(1f, s / 60f)));
         }
 
+        /// <summary>
+        /// Moves a body as a whole: rotates positions and velocities about
+        /// <paramref name="pivot"/>, then translates. Bonds, damage, plastic flow and
+        /// temperature are kept, and joints to the world move with the body; a pin to
+        /// a body that stays put will pull. Overlap with other bodies is not checked.
+        /// In 2D only the rotation about Z and the x, y translation apply.
+        /// </summary>
+        public void TransformBody(int id, System.Numerics.Quaternion rotation, Vector3 pivot, Vector3 translation)
+        {
+            if (!ValidBody(id) || !Finite(pivot) || !Finite(translation)) return;
+            if (!(rotation.LengthSquared() > 1e-12f)) rotation = System.Numerics.Quaternion.Identity;
+            double qx = rotation.X, qy = rotation.Y, qz = rotation.Z, qw = rotation.W;
+            if (_dim == 2) { qx = qy = 0; translation.Z = 0; pivot.Z = 0; }
+            double norm = Math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+            if (!(norm > 1e-6)) { qz = 0; qw = 1; norm = 1; }
+            qx /= norm; qy /= norm; qz /= norm; qw /= norm;
+            var turn = new System.Numerics.Quaternion((float)qx, (float)qy, (float)qz, (float)qw);
+            // Rotation matrix in double, so that bond lengths survive exactly.
+            double m00 = 1 - 2 * (qy * qy + qz * qz), m01 = 2 * (qx * qy - qz * qw), m02 = 2 * (qx * qz + qy * qw);
+            double m10 = 2 * (qx * qy + qz * qw), m11 = 1 - 2 * (qx * qx + qz * qz), m12 = 2 * (qy * qz - qx * qw);
+            double m20 = 2 * (qx * qz - qy * qw), m21 = 2 * (qy * qz + qx * qw), m22 = 1 - 2 * (qx * qx + qy * qy);
+
+            BodyRecord body = _bodies[id];
+            Vector3 low = new Vector3(float.MaxValue), high = new Vector3(float.MinValue);
+            foreach (int i in body.Particles)
+                if (_body[i] == id && Alive(i)) { low = Vector3.Min(low, Position(i)); high = Vector3.Max(high, Position(i)); }
+            if (low.X > high.X) return;
+
+            foreach (int i in body.Particles)
+            {
+                if (_body[i] != id || !Alive(i)) continue;
+                ref Node n = ref _node[i];
+                double x = n.X - pivot.X, y = n.Y - pivot.Y, z = n.Z - pivot.Z;
+                n.X = m00 * x + m01 * y + m02 * z + pivot.X + translation.X;
+                n.Y = m10 * x + m11 * y + m12 * z + pivot.Y + translation.Y;
+                n.Z = _dim == 3 ? m20 * x + m21 * y + m22 * z + pivot.Z + translation.Z : 0;
+                Vector3 before = Velocity(i), after = Vector3.Transform(before, turn);
+                n.VX = after.X; n.VY = after.Y; n.VZ = _dim == 3 ? after.Z : 0;
+                if ((_state[i] & (byte)MatterState.Fixed) == 0)
+                {
+                    double mass = _mass[i];
+                    _ledger.ImpulseUser.Add(mass * (n.VX - before.X), mass * (n.VY - before.Y), mass * (n.VZ - before.Z));
+                }
+                _next[i] = n;
+                GridUpdate(i);
+                Dirty(i);
+            }
+
+            Vector3 Moved(Vector3 p) => Vector3.Transform(p - pivot, turn) + pivot + translation;
+            foreach (JointData data in _joints)
+            {
+                bool a = data.A.Body == id, b = data.B.Body == id;
+                if (!a && !b) continue;
+                foreach (Patch patch in new[] { data.A, data.B })
+                {
+                    if (patch.Body == id)
+                    {
+                        patch.Rotation = System.Numerics.Quaternion.Normalize(turn * patch.Rotation);
+                        patch.Angle += 2f * (float)Math.Atan2(turn.Z, turn.W);
+                    }
+                    else if (patch.Body < 0) patch.World = Moved(patch.World);
+                }
+                // The axis belongs to the frame side (A), or follows B if A is the world.
+                if (a || data.A.Body < 0) data.Joint.Axis = _dim == 2 ? data.Joint.Axis : Vector3.Transform(data.Joint.Axis, turn);
+                data.Joint.PointA = data.A.Body < 0 ? data.A.World : a ? Moved(data.Joint.PointA) : data.Joint.PointA;
+                data.Joint.PointB = data.B.Body < 0 ? data.B.World : b ? Moved(data.Joint.PointB) : data.Joint.PointB;
+            }
+
+            // Wake the body, and whatever rested on it or now touches it.
+            body.Quiet = 0;
+            Vector3 center = (low + high) * 0.5f;
+            float radius = (high - low).Length() * 0.5f + 3 * _h;
+            WakeRadius(center, radius);
+            WakeRadius(Moved(center), radius);
+            foreach (int i in body.Particles)
+                if (_body[i] == id && Alive(i) && (_state[i] & (byte)MatterState.Fixed) == 0) Wake(i);
+            _listDirty = true;
+        }
+
         /// <summary>Anchors or releases a body.</summary>
         public void SetAnchored(int id, bool anchored)
         {

@@ -222,6 +222,7 @@ namespace Artemis.Matter
             _uid[i] = _nextUid++;
             _nBonds[i] = _nBonds0[i] = 0;
             _quiet[i] = 0;
+            _cracked[i] = false;
             _contactCount[i] = 0;
             _mass[i] = m.Mass;
             _invMass[i] = 1f / m.Mass;

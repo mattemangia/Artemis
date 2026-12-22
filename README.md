@@ -923,6 +923,9 @@ ReadOnlySpan<float> x = world.X;       // also Y, Z, VX.., Temperature, Damage, 
 * **Model.** Hexagonal (2D) or FCC (3D) lattice of central-force bonds: elastic, then plastic flow with hardening, strain-rate strengthening and thermal softening, or brittle fracture with gradual softening where the spacing is coarser than the crack zone (`FractureEnergy`). Unbonded particles collide with friction, cohesion and viscosity. Mixed bonds take the weaker side.
 * **Time step.** `0.3 h / SoundSpeedLimit`, shorter when something moves fast. Stiffness is capped to that wave speed and fracture strains are rescaled accordingly.
 * **Materials.** Over 100 editable presets (`MatterMaterials`); call `RefreshMaterials()` after editing one in use.
+* **Cracks.** `NotchSensitivity` (glass) weakens a particle's remaining bonds after its first break, so cracks run and branch; an unbroken piece is no weaker.
+* **Speed.** On x86 with AVX, elastic bonds are evaluated four at a time (`UseSimd`), rounding aside identically to the scalar path. Intact interior particles keep no contact list. Helper threads are only used above several thousand awake particles.
+* **Editing.** `TransformBody` rotates and moves a live body with its damage, plastic flow and joints.
 * **Phases.** Melting, re-solidification, burning with mass accounting.
 * **Joints.** Pins, hinges, springs, torsion springs, motors, ropes; breakable. `SetCollision` turns contacts between two bodies off.
 * **Bookkeeping.** `Ledger` records all mass and impulse entering or leaving; `Save`/`Restore` continue bit for bit; results do not depend on the thread count.
@@ -933,8 +936,8 @@ ReadOnlySpan<float> x = world.X;       // also Y, Z, VX.., Temperature, Damage, 
 * 2D is a thin slab, not an axisymmetric section.
 * Fracture depends on the particle spacing, as in any local-strain lattice model; material numbers are real, but results are not engineering predictions.
 * Liquids are soft contact spheres: they flow and float solids. A denser liquid resting on a lighter one overturns because touching particles trade places, a stand-in for eddies too small to resolve, not a fluid-dynamic instability.
-* **Structures are far softer than real ones**, because stiffness is capped by `SoundSpeedLimit`: sag under gravity grows with the square of the ratio. At 300 m/s a three-storey house of thin brick posts and pine floors with a concrete roof collapses under its own weight; it stands at about 900. Cost per simulated second grows in proportion, so raise it for building scenes.
-* Brittle glass cracks into a few large pieces, not into many shards; a short drop of a thin pane may leave it whole.
+* **Structures are far softer than real ones**, because stiffness is capped by `SoundSpeedLimit`: sag under gravity grows with the square of the ratio. At 300 m/s a three-storey house of thin brick posts and pine floors with a concrete roof collapses under its own weight; it stands at about 900. Cost per simulated second grows in proportion; `MatterWorldSettings.SuggestSoundSpeedLimit(height, thinnestMember, span)` gives a starting value.
+* Struck glass gives shards and much dust round the hit; a free-standing pane can keep large pieces away from it, and a short drop of a thin pane may leave it whole.
 * Ballistic perforation, detonation and blast behaviour are **not validated by tests**.
 * There is no rigid-body fast path: intact bodies cost as much as broken ones while awake.
 

@@ -270,9 +270,10 @@ public class MatterSolverTests
     {
         float[] Simulate(int threads)
         {
-            using var w = new MatterWorld(new MatterWorldSettings { Dimensions = 2, Spacing = 0.02f, SoundSpeedLimit = 150, Threads = threads });
-            w.AddBody(new BoxShape(0.8f, 0.8f), M("concrete"), new Vector3(0, 0.4f, 0), Quaternion.Identity, Vector3.Zero);
-            w.AddBody(new SphereShape(0.1f), M("iron"), new Vector3(-0.7f, 0.5f, 0), Quaternion.Identity, new Vector3(40, 0, 0));
+            using var w = new MatterWorld(new MatterWorldSettings { Dimensions = 2, Spacing = 0.02f, SoundSpeedLimit = 150, Threads = threads, Capacity = 60000 });
+            w.AddBody(new BoxShape(3.2f, 3.2f), M("concrete"), new Vector3(0, 1.6f, 0), Quaternion.Identity, Vector3.Zero);
+            w.AddBody(new SphereShape(0.1f), M("iron"), new Vector3(-1.75f, 0.5f, 0), Quaternion.Identity, new Vector3(40, 0, 0));
+            Assert.True(w.AwakeCount > 24000);   // enough for more than one thread
             Run(w, 0.02f);
             return w.X.ToArray();
         }

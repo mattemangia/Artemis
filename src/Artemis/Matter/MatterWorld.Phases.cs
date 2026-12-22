@@ -104,6 +104,7 @@ namespace Artemis.Matter
                 AddContact(j, i);
                 WakeOne(j);
             }
+            if (_nBonds[i] >= FullBonds) _exposed.Add(i);
             _nBonds[i] = 0;
             Dirty(i);
         }
@@ -114,6 +115,7 @@ namespace Artemis.Matter
             for (int s = 0; s < _nBonds[owner]; s++)
             {
                 if (_bonds[first + s].J != partner) continue;
+                if (_nBonds[owner] == FullBonds) _exposed.Add(owner);
                 _bonds[first + s] = _bonds[first + --_nBonds[owner]];
                 Dirty(owner);
                 return;

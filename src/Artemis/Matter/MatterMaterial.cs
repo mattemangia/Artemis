@@ -38,6 +38,13 @@ namespace Artemis.Matter
         /// the energy to break a wall does not depend on the particle spacing.
         /// </summary>
         public float FractureEnergy { get; set; }
+        /// <summary>
+        /// 0..1: how much a particle's other bonds weaken once one of them breaks. A
+        /// lattice understates the stress at a crack tip; glass needs this for cracks
+        /// to run and branch instead of stopping next to the impact. It does not
+        /// change the strength of an unbroken piece.
+        /// </summary>
+        public float NotchSensitivity { get; set; }
         /// <summary>Compressive strength as a multiple of the tensile strength.</summary>
         public float CompressionFactor { get; set; } = 4f;
         /// <summary>Random spread of bond strength, 0..1.</summary>

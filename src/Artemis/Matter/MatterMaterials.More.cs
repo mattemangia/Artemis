@@ -48,6 +48,7 @@ namespace Artemis.Matter
 
             // Glass and ceramics.
             var t = Brittle("glass_tempered", "Tempered glass", "Vetro temperato", MatterCategory.Glass, 2500, 70, 140, 7, 0x6690E0D0, 1700, 840, 1, 0.1f);
+            t.Damping = 0.01f; t.NotchSensitivity = 0.8f;
             t.Opacity = 0.35f; t.Roughness = 0.05f;
             var lam = Solid("glass_laminated", "Laminated glass", "Vetro stratificato", MatterCategory.Glass, 2450, 60, 70, 80, 0.012f, 10, 0x7790CCE0, 1700, 870, 1);
             lam.Opacity = 0.4f; lam.Roughness = 0.05f;

@@ -72,6 +72,10 @@ namespace Artemis.Matter
             return (float)done;
         }
 
+        // Waking a thread only pays when there is enough for it to do.
+        // A 2D particle costs about half as much as a 3D one.
+        private int Helpers => _awakeCount / (_dim == 2 ? 12000 : 4000) - 1;
+
         private void Step(float dt)
         {
             _dt = dt;
@@ -89,7 +93,8 @@ namespace Artemis.Matter
                 }
 
             if (_listDirty) RebuildNeighbours();
-            else if (_fresh.Count > 0)
+            else if (_exposed.Count > 0) FindExposed();
+            if (_fresh.Count > 0)
             {
                 foreach (int i in _fresh) if (IsAwake(_state[i])) GridUpdate(i);
                 foreach (int i in _fresh)
@@ -101,7 +106,7 @@ namespace Artemis.Matter
                 _fresh.Clear();
             }
 
-            _workers.Run(_stepChunk, _activeCount);
+            _workers.Run(_stepChunk, _activeCount, Helpers);
 
             var t = _node; _node = _next; _next = t;
             _time += dt;
@@ -161,14 +166,34 @@ namespace Artemis.Matter
             _fresh.Add(i);
         }
 
+        // The first crack through a notch-sensitive particle weakens what still holds
+        // it, so that the crack runs on. Both ends of each bond change together.
+        private void Crack(int i)
+        {
+            _cracked[i] = true;
+            float keep = _info[_mx[i]].Notch;
+            int first = i * _slots;
+            for (int s = 0; s < _nBonds[i]; s++)
+            {
+                ref Bond b = ref _bonds[first + s];
+                if (b.J < 0 || _cracked[b.J]) continue;   // already weakened from that side
+                b.Strength *= keep;
+                int other = b.J * _slots;
+                for (int t = 0; t < _nBonds[b.J]; t++)
+                    if (_bonds[other + t].J == i) _bonds[other + t].Strength = b.Strength;
+            }
+        }
+
         // Removes slots marked as broken and turns those pairs into contacts.
         private void CompactBonds(int i)
         {
             int first = i * _slots;
             int n = _nBonds[i];
+            bool removed = false;
             for (int s = 0; s < n; s++)
             {
                 if (_bonds[first + s].J >= 0) continue;
+                removed = true;
                 int j = ~_bonds[first + s].J;
                 _bonds[first + s] = _bonds[first + --n];
                 s--;
@@ -176,8 +201,11 @@ namespace Artemis.Matter
                 if (((_uid[i] + _uid[j]) & 7) == 0 && _uid[i] < _uid[j])
                     Emit(new MatterEvent { Kind = MatterEventKind.BondBroken, Position = Position(i), Velocity = Velocity(i), Intensity = 1f, Material = _mat[i] });
             }
+            bool wasInterior = _nBonds[i] >= FullBonds;
             _nBonds[i] = n;
+            if (removed && !_cracked[i] && _info[_mx[i]].Notch < 1f) Crack(i);
             Dirty(i);
+            if (wasInterior && n < FullBonds) _exposed.Add(i);
         }
 
 #if NET5_0_OR_GREATER
@@ -224,6 +252,9 @@ namespace Artemis.Matter
             bool anySoft = _anySoft;
             bool anySkipped = _count - _free.Count != _awakeCount;
             float maxSpeed2 = 0;
+#if NET7_0_OR_GREATER
+            bool simd = Settings.UseSimd && System.Runtime.Intrinsics.X86.Avx.IsSupported;
+#endif
             double gx = 0, gy = 0, gz = 0, bx = 0, by = 0, bz = 0, sx = 0, sy = 0, sz = 0, dx0 = 0, dy0 = 0, dz0 = 0;
 
             for (int i = start; i < end; i++)
@@ -248,7 +279,11 @@ namespace Artemis.Matter
                 if (count > 0)
                 {
                     var bonded = new BondSum();
-                    SumBonds(i, count, in a, soft, moving, anySoft, anySkipped, q, ref bonded);
+#if NET7_0_OR_GREATER
+                    if (simd) SumBondsWide(i, count, in a, soft, moving, anySoft, anySkipped, q, ref bonded);
+                    else
+#endif
+                    SumBonds(i, 0, count, in a, soft, moving, anySoft, anySkipped, q, ref bonded);
                     fx = bonded.FX; fy = bonded.FY; fz = bonded.FZ;
                     heat = bonded.Heat; conduction = bonded.Conduction;
                     sx += bonded.SX; sy += bonded.SY; sz += bonded.SZ;
@@ -454,7 +489,7 @@ namespace Artemis.Matter
 #if NET5_0_OR_GREATER
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.NoInlining)]
 #endif
-        private void SumBonds(int i, int count, in Node a, float soft, bool moving, bool anySoft, bool anySkipped, Chunk q, ref BondSum sum)
+        private void SumBonds(int i, int from, int to, in Node a, float soft, bool moving, bool anySoft, bool anySkipped, Chunk q, ref BondSum sum)
         {
             float dt = _dt;
             var node = _node;
@@ -466,7 +501,7 @@ namespace Artemis.Matter
             int first = i * _slots;
             int row = mats[i] * _used.Count;
             float fx = 0, fy = 0, fz = 0, heat = 0, conduction = 0, sx = 0, sy = 0, sz = 0;
-                for (int s = 0; s < count; s++)
+                for (int s = from; s < to; s++)
                 {
                     ref Bond b = ref At(bonds, first + s);
                     int j = b.J;
@@ -535,8 +570,8 @@ namespace Artemis.Matter
                         if (moving && (sj & SleepBit) != 0) q.Wake.Add(j);
                     }
                 }
-            sum.FX = fx; sum.FY = fy; sum.FZ = fz; sum.Heat = heat; sum.Conduction = conduction;
-            sum.SX = sx; sum.SY = sy; sum.SZ = sz;
+            sum.FX += fx; sum.FY += fy; sum.FZ += fz; sum.Heat += heat; sum.Conduction += conduction;
+            sum.SX += sx; sum.SY += sy; sum.SZ += sz;
         }
 
         private void Boundary(bool solid, float plane, float limit, float sign, ref double x, ref float vn, ref float t1, ref float t2,
