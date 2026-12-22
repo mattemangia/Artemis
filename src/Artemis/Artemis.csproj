@@ -28,16 +28,21 @@
     <!-- Build Output -->
     <OutputType>Library</OutputType>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+
+    <!-- Always optimised: a solution that references this project without listing it builds it
+         as Debug even with -c Release, and the solvers are then several times slower.
+         Use -p:ArtemisDebug=true to step through the code. -->
+    <Optimize>true</Optimize>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-    <Optimize>true</Optimize>
     <DebugType>none</DebugType>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
     <DebugType>full</DebugType>
     <DebugSymbols>true</DebugSymbols>
+    <Optimize Condition="'$(ArtemisDebug)' == 'true'">false</Optimize>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
