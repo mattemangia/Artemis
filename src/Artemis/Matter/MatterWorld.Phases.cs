@@ -1,0 +1,307 @@
+using System;
+using System.Collections.Generic;
+using Vector3 = System.Numerics.Vector3;
+
+namespace Artemis.Matter
+{
+    // Changes of phase: detonation, heat softening, melting, freezing, burning.
+    public sealed partial class MatterWorld
+    {
+        private struct Detonation
+        {
+            public int Index, Uid;
+            public float Time;
+        }
+
+        private readonly List<Detonation> _detonations = new List<Detonation>();
+        private readonly Queue<int> _front = new Queue<int>();
+        private float _nextDetonation = float.MaxValue;
+
+        // Starts a detonation at a particle: the front reaches every connected
+        // explosive particle at its distance divided by the detonation velocity.
+        private void Initiate(int seed, float time)
+        {
+            if (!Alive(seed) || _detTime[seed] != float.MaxValue || !_info[_mx[seed]].Explosive) return;
+            Vector3 origin = Position(seed);
+            float reach = 1.5f * _h;
+            _detTime[seed] = time;
+            _front.Clear();
+            _front.Enqueue(seed);
+            while (_front.Count > 0)
+            {
+                int i = _front.Dequeue();
+                float speed = Math.Max(1f, Math.Min(_c, _info[_mx[i]].DetonationVelocity));
+                _detTime[i] = time + Vector3.Distance(Position(i), origin) / speed;
+                _detonations.Add(new Detonation { Index = i, Uid = _uid[i], Time = _detTime[i] });
+                _nextDetonation = Math.Min(_nextDetonation, _detTime[i]);
+                WakeOne(i);
+
+                int cx = CellOf(_node[i].X), cy = CellOf(_node[i].Y), cz = _dim == 3 ? CellOf(_node[i].Z) : 0;
+                int reachZ = _dim == 3 ? 2 : 0;
+                for (int dz = -reachZ; dz <= reachZ; dz++)
+                    for (int dy = -2; dy <= 2; dy++)
+                        for (int dx = -2; dx <= 2; dx++)
+                        {
+                            long key = Key(cx + dx, cy + dy, cz + dz);
+                            for (int j = _head[Hash(cx + dx, cy + dy, cz + dz)]; j >= 0; j = _gridNext[j])
+                            {
+                                if (_cell[j] != key || _detTime[j] != float.MaxValue || !Alive(j) || !_info[_mx[j]].Explosive) continue;
+                                if (Vector3.DistanceSquared(Position(j), Position(i)) > reach * reach) continue;
+                                _detTime[j] = 0;
+                                _front.Enqueue(j);
+                            }
+                        }
+            }
+        }
+
+        private void ProcessDetonations()
+        {
+            if (_detonations.Count == 0 || _nextDetonation > _time + _dt * 0.5) return;
+            float next = float.MaxValue;
+            int kept = 0;
+            for (int k = 0; k < _detonations.Count; k++)
+            {
+                Detonation d = _detonations[k];
+                if (!Alive(d.Index) || _uid[d.Index] != d.Uid) continue;
+                if (d.Time <= _time + _dt * 0.5) Explode(d.Index);
+                else
+                {
+                    next = Math.Min(next, d.Time);
+                    _detonations[kept++] = d;
+                }
+            }
+            _detonations.RemoveRange(kept, _detonations.Count - kept);
+            _nextDetonation = next;
+        }
+
+        private void Explode(int i)
+        {
+            float energy = _info[_mx[i]].Energy;
+            if (!(energy > 0)) return;
+            Unbond(i);
+            WakeOne(i);
+            _node[i].Gas = energy;
+            _node[i].T = 3500f;
+            _age[i] = 0;
+            SetState(i, (byte)((_state[i] | GasBit | (byte)MatterState.Detonated) & ~(byte)(MatterState.Fixed | MatterState.Sleeping)));
+            _gasCount++;
+            _gasSpeed = Math.Max(_gasSpeed, (float)Math.Sqrt(energy * _invMass[i]));
+            _listDirty = true;
+            Emit(new MatterEvent { Kind = MatterEventKind.Detonation, Position = Position(i), Velocity = Velocity(i), Intensity = energy, Material = _mat[i] });
+        }
+
+        // Breaks every bond of a particle on both ends.
+        private void Unbond(int i)
+        {
+            int first = i * _slots;
+            for (int s = 0; s < _nBonds[i]; s++)
+            {
+                int j = _bonds[first + s].J;
+                if (j < 0) continue;
+                RemoveSlot(j, i);
+                AddContact(i, j);
+                AddContact(j, i);
+                WakeOne(j);
+            }
+            _nBonds[i] = 0;
+            Dirty(i);
+        }
+
+        private void RemoveSlot(int owner, int partner)
+        {
+            int first = owner * _slots;
+            for (int s = 0; s < _nBonds[owner]; s++)
+            {
+                if (_bonds[first + s].J != partner) continue;
+                _bonds[first + s] = _bonds[first + --_nBonds[owner]];
+                Dirty(owner);
+                return;
+            }
+        }
+
+        // Every few substeps, for awake particles only: softening, melting,
+        // freezing, burning, cooling and the end of detonation gas.
+        private void SlowPass(float dt)
+        {
+            float ambient = Settings.AmbientTemperature;
+            float rate = Math.Max(0, Settings.ThermalRateScale);
+            float cooling = Math.Min(1f, dt * rate * 0.002f);
+            int chunks = (_count + ChunkSize - 1) >> ChunkShift;
+            for (int c = 0; c < chunks; c++)
+            {
+                if (_chunkAwake[c] == 0) continue;
+                int end = Math.Min(_count, (c + 1) << ChunkShift);
+                for (int i = c << ChunkShift; i < end; i++)
+                {
+                    if (!IsAwake(_state[i])) continue;
+                    if ((_state[i] & GasBit) != 0) { AgeGas(i, dt); continue; }
+                    float t = _node[i].T;
+                    bool burning = (_state[i] & (byte)MatterState.Burning) != 0;
+                    if (t == ambient && !burning) { _soft[i] = 1f; continue; }
+
+                    ref MaterialInfo m = ref _info[_mx[i]];
+                    if (!burning && Math.Abs(t - ambient) > 0.01f)
+                    {
+                        // Newton cooling of exposed particles plus radiation.
+                        float exposed = Math.Max(0f, 1f - _nBonds[i] / (_dim == 2 ? 6f : 12f));
+                        if (exposed > 0)
+                        {
+                            float radiation = 5.67e-8f * (float)(Math.Pow(Math.Min(t, 6000f), 4) - Math.Pow(ambient, 4)) * _h * _h * exposed;
+                            float change = radiation * dt * rate / _heatCapacity[i] + (t - ambient) * cooling * exposed;
+                            if (Math.Abs(change) > Math.Abs(t - ambient)) change = t - ambient;
+                            t -= change;
+                            _ledger.EnergyRadiated += change * _heatCapacity[i];
+                        }
+                        SetTemperature(i, t);
+                    }
+                    Soften(i);
+                    Transition(i, ref m, dt * rate);
+                }
+            }
+        }
+
+        private void SetTemperature(int i, float t)
+        {
+            _node[i].T = t;
+            _next[i].T = t;
+            Dirty(i);
+        }
+
+        // Johnson-Cook thermal softening.
+        private void Soften(int i)
+        {
+            ref MaterialInfo m = ref _info[_mx[i]];
+            float ambient = Settings.AmbientTemperature;
+            float homologous = (_node[i].T - ambient) / Math.Max(1f, m.Melting - ambient);
+            if (homologous <= 0) _soft[i] = 1f;
+            else _soft[i] = Math.Max(0.05f, 1f - (float)Math.Pow(Math.Min(1f, homologous), m.SofteningExponent));
+        }
+
+        private void Transition(int i, ref MaterialInfo m, float dt)
+        {
+            float t = _node[i].T;
+            byte state = _state[i];
+            if ((state & LiquidBit) == 0)
+            {
+                if (t > m.Melting)
+                {
+                    Unbond(i);
+                    SetState(i, (byte)(_state[i] | LiquidBit));
+                    _listDirty = true;
+                }
+            }
+            else if (!m.Liquid && t < m.Melting - 20f)
+            {
+                SetState(i, (byte)(state & ~LiquidBit));
+                Freeze(i);
+            }
+
+            if (m.Explosive && m.Ignition > 0 && t > m.Ignition) Initiate(i, (float)_time);
+            if ((_state[i] & (byte)MatterState.Burning) != 0) Burn(i, ref m, dt);
+            else if (m.Combustion > 0 && m.Ignition > 0 && t >= m.Ignition && (_state[i] & (byte)MatterState.Burnt) == 0)
+            {
+                _fuel[i] = 1f;
+                SetState(i, (byte)(_state[i] | (byte)MatterState.Burning));
+            }
+        }
+
+        // A melted particle that solidifies bonds again with solid neighbours.
+        private void Freeze(int i)
+        {
+            float reach = 1.15f * _h;
+            int cx = CellOf(_node[i].X), cy = CellOf(_node[i].Y), cz = _dim == 3 ? CellOf(_node[i].Z) : 0;
+            int reachZ = _dim == 3 ? 1 : 0;
+            for (int dz = -reachZ; dz <= reachZ; dz++)
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        long key = Key(cx + dx, cy + dy, cz + dz);
+                        for (int j = _head[Hash(cx + dx, cy + dy, cz + dz)]; j >= 0; j = _gridNext[j])
+                        {
+                            if (_cell[j] != key || j == i || !Alive(j) || (_state[j] & (GasBit | LiquidBit)) != 0) continue;
+                            if (!_info[_mx[j]].Bonded && _used[_mx[j]] != _used[_mx[i]]) continue;
+                            float d = Vector3.Distance(Position(i), Position(j));
+                            if (d > reach || d < 0.5f * _h) continue;
+                            AddBond(i, j, Math.Max(0.85f * _h, d), 1f);
+                        }
+                    }
+            _listDirty = true;
+        }
+
+        private void Burn(int i, ref MaterialInfo m, float dt)
+        {
+            MatterMaterial material = MatterMaterials.ByIndex(_mat[i]);
+            float step = Math.Min(_fuel[i], dt / m.BurnTime);
+            _fuel[i] -= step;
+            float burned = step * m.Mass * (1f - m.AshFraction);
+            float mass = Math.Max(0.02f * m.Mass, _mass[i] - burned);
+            burned = _mass[i] - mass;
+            _ledger.MassBurned += burned;
+            _ledger.MomentumRemoved.Add((double)burned * _node[i].VX, (double)burned * _node[i].VY, (double)burned * _node[i].VZ);
+            _ledger.EnergyCombustion += (double)burned * m.Combustion;
+            SetMass(i, mass);
+            SetTemperature(i, Math.Max(_node[i].T, m.BurnTemperature));
+            Soften(i);
+
+            // The flame heats what surrounds it, mostly upwards.
+            float spread = Math.Min(0.5f, dt * 1.5f);
+            float reach = 2.2f * _h;
+            int cx = CellOf(_node[i].X), cy = CellOf(_node[i].Y), cz = _dim == 3 ? CellOf(_node[i].Z) : 0;
+            int reachZ = _dim == 3 ? 2 : 0;
+            for (int dz = -reachZ; dz <= reachZ; dz++)
+                for (int dy = -2; dy <= 2; dy++)
+                    for (int dx = -2; dx <= 2; dx++)
+                    {
+                        long key = Key(cx + dx, cy + dy, cz + dz);
+                        for (int j = _head[Hash(cx + dx, cy + dy, cz + dz)]; j >= 0; j = _gridNext[j])
+                        {
+                            if (_cell[j] != key || j == i || !Alive(j) || (_state[j] & GasBit) != 0) continue;
+                            Vector3 d = Position(j) - Position(i);
+                            float r = d.Length();
+                            if (r > reach || _node[j].T >= m.BurnTemperature) continue;
+                            float bias = d.Y > 0 ? 1.5f : 1f;
+                            float heated = _node[j].T + (m.BurnTemperature - _node[j].T) * Math.Min(1f, spread * bias * (1f - r / (reach * 1.2f)));
+                            WakeOne(j);
+                            SetTemperature(j, heated);
+                        }
+                    }
+
+            if (_fuel[i] > 1e-4f) return;
+            // Burnt out: what is left becomes the residue.
+            byte state = (byte)((_state[i] & ~(byte)MatterState.Burning) | (byte)MatterState.Burnt);
+            Unbond(i);
+            if (MatterMaterials.TryGet(material.Residue, out MatterMaterial residue))
+            {
+                int local = Use(residue);
+                _mx[i] = (ushort)local;
+                _mat[i] = (ushort)_used[local];
+                _heatCapacity[i] = _mass[i] * Math.Max(1f, residue.SpecificHeat);
+                if (_info[local].Liquid) state |= LiquidBit;
+            }
+            SetState(i, state);
+            _listDirty = true;
+        }
+
+        private void SetMass(int i, float mass)
+        {
+            float ratio = mass / _mass[i];
+            _mass[i] = mass;
+            _invMass[i] = 1f / mass;
+            _heatCapacity[i] *= ratio;
+        }
+
+        private void AgeGas(int i, float dt)
+        {
+            _age[i] += dt;
+            ref MaterialInfo m = ref _info[_mx[i]];
+            float energy = _node[i].Gas;
+            float lost = energy * Math.Min(1f, dt / (0.1f * _h));
+            _node[i].Gas -= lost;
+            _next[i].Gas = _node[i].Gas;
+            _ledger.EnergyRadiated += lost;
+            SetTemperature(i, Settings.AmbientTemperature + 3200f * _node[i].Gas / Math.Max(1e-9f, m.Energy));
+            bool spent = _node[i].Gas < 0.03f * m.Energy || _age[i] > 0.4f * _h;
+            if (spent && Settings.VentSpentGas) Kill(i, ref _ledger.MassVented);
+        }
+    }
+}

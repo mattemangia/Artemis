@@ -1,0 +1,437 @@
+using System;
+using System.Collections.Generic;
+using Vector3 = System.Numerics.Vector3;
+
+namespace Artemis.Matter
+{
+    // Joints act on patches of particles. A patch is treated as a small rigid frame:
+    // the force at the anchor point is spread so that linear and angular momentum
+    // are exact.
+    public sealed partial class MatterWorld
+    {
+        private sealed class Patch
+        {
+            public int Body = -1;
+            public Vector3 World;                       // anchor when Body is the world
+            public int[] Index = Array.Empty<int>();
+            public int[] Uid = Array.Empty<int>();
+            public Vector3[] Local = Array.Empty<Vector3>(); // particle offsets from the centroid at creation
+            public Vector3 Anchor;                      // anchor offset from the centroid at creation
+            public float Angle;                         // current rotation (2D)
+            public System.Numerics.Quaternion Rotation = System.Numerics.Quaternion.Identity;
+        }
+
+        private sealed class JointData
+        {
+            public MatterJoint Joint = null!;
+            public Patch A = null!, B = null!;
+        }
+
+        private readonly List<JointData> _joints = new List<JointData>();
+        private readonly List<MatterJoint> _jointViews = new List<MatterJoint>();
+        private int _nextJoint;
+
+        /// <summary>The joints of the world, broken ones included until removed.</summary>
+        public IReadOnlyList<MatterJoint> Joints => _jointViews;
+
+        private Patch? MakePatch(int body, Vector3 point)
+        {
+            if (body < 0) return new Patch { World = point };
+            if (!ValidBody(body)) return null;
+            var candidates = new List<(float d, int i)>();
+            foreach (int i in _bodies[body].Particles)
+                if (_body[i] == body && Alive(i)) candidates.Add((Vector3.DistanceSquared(Position(i), point), i));
+            if (candidates.Count == 0) return null;
+            candidates.Sort((a, b) => a.d != b.d ? a.d.CompareTo(b.d) : a.i.CompareTo(b.i));
+            // A rope end is a single particle; anything else is a small rigid patch.
+            int n = Math.Min(candidates.Count, _bodies[body].Rope ? 1 : _dim == 2 ? 7 : 13);
+            var patch = new Patch { Body = body, Index = new int[n], Uid = new int[n], Local = new Vector3[n] };
+            Vector3 centroid = Vector3.Zero;
+            float mass = 0;
+            for (int k = 0; k < n; k++)
+            {
+                int i = candidates[k].i;
+                patch.Index[k] = i;
+                patch.Uid[k] = _uid[i];
+                centroid += Position(i) * _mass[i];
+                mass += _mass[i];
+            }
+            centroid /= mass;
+            for (int k = 0; k < n; k++) patch.Local[k] = Position(patch.Index[k]) - centroid;
+            patch.Anchor = n > 1 ? point - centroid : Vector3.Zero;
+            return patch;
+        }
+
+        private int Register(MatterJoint joint, Patch? a, Patch? b)
+        {
+            if (a == null || b == null || a.Body < 0 && b.Body < 0) return -1;
+            joint.Id = _nextJoint++;
+            joint.BodyA = a.Body;
+            joint.BodyB = b.Body;
+            joint.PointA = a.Body < 0 ? a.World : a.World + CurrentAnchor(a);
+            joint.PointB = b.Body < 0 ? b.World : CurrentAnchor(b);
+            _joints.Add(new JointData { Joint = joint, A = a, B = b });
+            _jointViews.Add(joint);
+            foreach (Patch p in new[] { a, b })
+                foreach (int i in p.Index) Wake(i);
+            return joint.Id;
+        }
+
+        private Vector3 CurrentAnchor(Patch p)
+        {
+            Vector3 centroid = Vector3.Zero;
+            float mass = 0;
+            foreach (int i in p.Index) { centroid += Position(i) * _mass[i]; mass += _mass[i]; }
+            return centroid / mass + p.Anchor;
+        }
+
+        private Vector3 RopePoint(int body, Vector3 point)
+        {
+            if (!ValidBody(body) || !_bodies[body].Rope) return point;
+            Patch? patch = MakePatch(body, point);
+            return patch == null ? point : Position(patch.Index[0]);
+        }
+
+        /// <summary>
+        /// Pins a point of body A to a point of body B (-1 = a fixed world point). In
+        /// 2D this is a hinge. Returns the joint id or -1.
+        /// </summary>
+        public int AddPin(int bodyA, int bodyB, Vector3 point, float breakForce = float.PositiveInfinity)
+        {
+            if (_dim == 2) point.Z = 0;
+            // A pin on a rope sits exactly on the rope particle, so nothing is yanked into place.
+            point = RopePoint(bodyB, RopePoint(bodyA, point));
+            return Register(new MatterJoint { Kind = MatterJointKind.Pin, BreakLoad = breakForce }, MakePatch(bodyA, point), MakePatch(bodyB, point));
+        }
+
+        /// <summary>
+        /// A hinge about an axis: one pin in 2D, two pins spaced along the axis in 3D.
+        /// Returns the first joint id or -1.
+        /// </summary>
+        public int AddHinge(int bodyA, int bodyB, Vector3 point, Vector3 axis, float halfLength, float breakForce = float.PositiveInfinity)
+        {
+            if (_dim == 2) return AddPin(bodyA, bodyB, point, breakForce);
+            axis = axis.LengthSquared() > 1e-12f ? Vector3.Normalize(axis) : Vector3.UnitZ;
+            int first = AddPin(bodyA, bodyB, point - axis * halfLength, breakForce);
+            if (first >= 0) AddPin(bodyA, bodyB, point + axis * halfLength, breakForce);
+            return first;
+        }
+
+        /// <summary>A damped spring between two points; a negative rest length means the current one.</summary>
+        public int AddSpring(int bodyA, Vector3 pointA, int bodyB, Vector3 pointB, float stiffness, float damping,
+            float restLength = -1f, float breakForce = float.PositiveInfinity)
+        {
+            if (_dim == 2) pointA.Z = pointB.Z = 0;
+            var joint = new MatterJoint
+            {
+                Kind = MatterJointKind.Spring, Stiffness = Math.Max(0, stiffness), Damping = Math.Max(0, damping),
+                RestLength = restLength >= 0 ? restLength : Vector3.Distance(pointA, pointB), BreakLoad = breakForce,
+            };
+            return Register(joint, MakePatch(bodyA, pointA), MakePatch(bodyB, pointB));
+        }
+
+        /// <summary>
+        /// Drives body B to turn at <paramref name="targetSpeed"/> rad/s relative to body
+        /// A about the pivot, with at most <paramref name="maxTorque"/> N m. Combine it
+        /// with a hinge to hold the pivot.
+        /// </summary>
+        public int AddMotor(int bodyA, int bodyB, Vector3 pivot, Vector3 axis, float targetSpeed, float maxTorque,
+            float breakTorque = float.PositiveInfinity)
+        {
+            if (!ValidBody(bodyB)) return -1;
+            axis = _dim == 2 || !(axis.LengthSquared() > 1e-12f) ? Vector3.UnitZ : Vector3.Normalize(axis);
+            var joint = new MatterJoint
+            {
+                Kind = MatterJointKind.Motor, TargetSpeed = targetSpeed, MaxTorque = Math.Max(0, maxTorque), Axis = axis, BreakLoad = breakTorque,
+            };
+            return Register(joint, MakePatch(bodyA, pivot), MakePatch(bodyB, pivot));
+        }
+
+        /// <summary>
+        /// A twisted-rope or coil spring about the pivot: torque
+        /// -stiffness * (angle - restAngle) - damping * relative speed on body B, the
+        /// opposite on A. <paramref name="restAngle"/> is measured from the pose at creation.
+        /// </summary>
+        public int AddTorsionSpring(int bodyA, int bodyB, Vector3 pivot, Vector3 axis, float stiffness, float damping,
+            float restAngle, float breakTorque = float.PositiveInfinity)
+        {
+            if (!ValidBody(bodyB)) return -1;
+            axis = _dim == 2 || !(axis.LengthSquared() > 1e-12f) ? Vector3.UnitZ : Vector3.Normalize(axis);
+            var joint = new MatterJoint
+            {
+                Kind = MatterJointKind.Torsion, Stiffness = Math.Max(0, stiffness), Damping = Math.Max(0, damping),
+                RestAngle = restAngle, Axis = axis, BreakLoad = breakTorque,
+            };
+            return Register(joint, MakePatch(bodyA, pivot), MakePatch(bodyB, pivot));
+        }
+
+        /// <summary>Removes a joint; releasing a latch or a sling is removing its pin.</summary>
+        public void RemoveJoint(int id)
+        {
+            for (int k = 0; k < _joints.Count; k++)
+            {
+                if (_joints[k].Joint.Id != id) continue;
+                foreach (Patch p in new[] { _joints[k].A, _joints[k].B })
+                    foreach (int i in p.Index)
+                        if (Alive(i)) Wake(i);
+                _joints.RemoveAt(k);
+                _jointViews.RemoveAt(k);
+                return;
+            }
+        }
+
+        private bool PatchIntact(Patch p)
+        {
+            for (int k = 0; k < p.Index.Length; k++)
+                if (!Alive(p.Index[k]) || _uid[p.Index[k]] != p.Uid[k]) return false;
+            return true;
+        }
+
+        private bool PatchAwake(Patch p)
+        {
+            foreach (int i in p.Index)
+                if (IsAwake(_state[i])) return true;
+            return false;
+        }
+
+        private struct Frame
+        {
+            public Vector3 Point, Velocity, Centroid;
+            public float Mass, InverseEffective;
+            public Matrix Inverse;
+        }
+
+        private struct Matrix
+        {
+            public Vector3 X, Y, Z; // rows of a symmetric matrix
+            public Vector3 Times(Vector3 v) => new Vector3(Vector3.Dot(X, v), Vector3.Dot(Y, v), Vector3.Dot(Z, v));
+        }
+
+        // Rigid-frame estimate of a patch: centroid, rotation, velocity at the anchor.
+        private Frame Solve(Patch p)
+        {
+            Frame f = default;
+            if (p.Body < 0) { f.Point = p.World; return f; }
+            Vector3 momentum = Vector3.Zero;
+            foreach (int i in p.Index)
+            {
+                f.Centroid += Position(i) * _mass[i];
+                momentum += Velocity(i) * _mass[i];
+                f.Mass += _mass[i];
+            }
+            f.Centroid /= f.Mass;
+            Vector3 v = momentum / f.Mass;
+
+            if (_dim == 2)
+            {
+                float cos = 0, sin = 0;
+                for (int k = 0; k < p.Index.Length; k++)
+                {
+                    Vector3 r = Position(p.Index[k]) - f.Centroid;
+                    cos += p.Local[k].X * r.X + p.Local[k].Y * r.Y;
+                    sin += p.Local[k].X * r.Y - p.Local[k].Y * r.X;
+                }
+                if (cos * cos + sin * sin > 1e-20f) p.Angle = (float)Math.Atan2(sin, cos);
+                p.Rotation = System.Numerics.Quaternion.CreateFromAxisAngle(Vector3.UnitZ, p.Angle);
+            }
+            else
+            {
+                // Iterative rotation extraction (Mueller et al. 2016).
+                for (int iteration = 0; iteration < 4; iteration++)
+                {
+                    Vector3 torque = Vector3.Zero;
+                    float scale = 1e-20f;
+                    for (int k = 0; k < p.Index.Length; k++)
+                    {
+                        Vector3 r = Position(p.Index[k]) - f.Centroid;
+                        Vector3 q = Vector3.Transform(p.Local[k], p.Rotation);
+                        torque += Vector3.Cross(q, r);
+                        scale += Vector3.Dot(q, r);
+                    }
+                    Vector3 w = torque / Math.Abs(scale);
+                    float angle = w.Length();
+                    if (angle < 1e-6f) break;
+                    p.Rotation = System.Numerics.Quaternion.Normalize(System.Numerics.Quaternion.CreateFromAxisAngle(w / angle, angle) * p.Rotation);
+                }
+            }
+
+            float xx = 0, yy = 0, zz = 0, xy = 0, xz = 0, yz = 0;
+            Vector3 spin = Vector3.Zero;
+            foreach (int i in p.Index)
+            {
+                Vector3 r = Position(i) - f.Centroid;
+                float m = _mass[i];
+                xx += m * (r.Y * r.Y + r.Z * r.Z);
+                yy += m * (r.X * r.X + r.Z * r.Z);
+                zz += m * (r.X * r.X + r.Y * r.Y);
+                xy -= m * r.X * r.Y;
+                xz -= m * r.X * r.Z;
+                yz -= m * r.Y * r.Z;
+                spin += Vector3.Cross(r, (Velocity(i) - v) * m);
+            }
+            // Regularise thin patches (a rope is a line).
+            float floor = f.Mass * _h * _h * 0.1f;
+            xx += floor; yy += floor; zz += floor;
+            var c0 = new Vector3(yy * zz - yz * yz, xz * yz - xy * zz, xy * yz - xz * yy);
+            float determinant = xx * c0.X + xy * c0.Y + xz * c0.Z;
+            f.Inverse.X = c0 / determinant;
+            f.Inverse.Y = new Vector3(c0.Y, xx * zz - xz * xz, xy * xz - xx * yz) / determinant;
+            f.Inverse.Z = new Vector3(c0.Z, xy * xz - xx * yz, xx * yy - xy * xy) / determinant;
+
+            Vector3 arm = Vector3.Transform(p.Anchor, p.Rotation);
+            f.Point = f.Centroid + arm;
+            f.Velocity = v + Vector3.Cross(f.Inverse.Times(spin), arm);
+            float inertia = f.Inverse.Times(new Vector3(0, 0, 1)).Z;
+            f.InverseEffective = 1f / f.Mass + arm.LengthSquared() * inertia;
+            return f;
+        }
+
+        // Applies an impulse at the anchor of a patch.
+        private void Push(Patch p, Frame f, Vector3 impulse)
+        {
+            if (p.Body < 0)
+            {
+                _ledger.ImpulseSupports.Add(-impulse.X, -impulse.Y, -impulse.Z);
+                return;
+            }
+            Vector3 linear = impulse / f.Mass;
+            Vector3 angular = f.Inverse.Times(Vector3.Cross(f.Point - f.Centroid, impulse));
+            foreach (int i in p.Index)
+                AddVelocity(i, linear + Vector3.Cross(angular, Position(i) - f.Centroid));
+        }
+
+        private void AddVelocity(int i, Vector3 dv)
+        {
+            if (_dim == 2) dv.Z = 0;
+            if (!IsAwake(_state[i]))
+            {
+                // Anchored particles take the impulse as a support.
+                double m = _mass[i];
+                _ledger.ImpulseSupports.Add(-m * dv.X, -m * dv.Y, -m * dv.Z);
+                return;
+            }
+            float dt = _dt;
+            ref Node n = ref _node[i];
+            n.VX += dv.X; n.VY += dv.Y; n.VZ += dv.Z;
+            n.X += dv.X * dt; n.Y += dv.Y * dt; n.Z += dv.Z * dt;
+            Dirty(i);
+        }
+
+        private void StepJoints(float dt)
+        {
+            for (int k = 0; k < _joints.Count; k++)
+            {
+                JointData data = _joints[k];
+                MatterJoint joint = data.Joint;
+                if (joint.Broken) continue;
+                if (!PatchIntact(data.A) || !PatchIntact(data.B)) { joint.Broken = true; continue; }
+                bool a = PatchAwake(data.A), b = PatchAwake(data.B);
+                bool driven = joint.Kind == MatterJointKind.Motor && joint.TargetSpeed != 0
+                    || joint.Kind == MatterJointKind.Torsion && Math.Abs(joint.Angle - joint.RestAngle) > 0.01f;
+                if (!a && !b && !driven) continue;
+                foreach (int i in data.A.Index) if ((_state[i] & SleepBit) != 0 && (b && Moving(data.B) || driven)) Wake(i);
+                foreach (int i in data.B.Index) if ((_state[i] & SleepBit) != 0 && (a && Moving(data.A) || driven)) Wake(i);
+
+                if (joint.Kind == MatterJointKind.Motor || joint.Kind == MatterJointKind.Torsion) { Drive(data, dt); continue; }
+
+                Frame fa = Solve(data.A), fb = Solve(data.B);
+                joint.PointA = fa.Point;
+                joint.PointB = fb.Point;
+                Vector3 d = fb.Point - fa.Point;
+                Vector3 rv = fb.Velocity - fa.Velocity;
+                float inverse = fa.InverseEffective + fb.InverseEffective;
+                if (!(inverse > 0)) continue;
+                float effective = 1f / inverse;
+                Vector3 force;
+                if (joint.Kind == MatterJointKind.Pin)
+                {
+                    float omega = 0.2f / dt;
+                    // No stiffer than the patch bonds can carry.
+                    omega = Math.Min(omega, 0.6f * _c / _h);
+                    force = d * (effective * omega * omega) + rv * (2f * 0.8f * effective * omega);
+                }
+                else
+                {
+                    float length = d.Length();
+                    Vector3 along = length > 1e-9f ? d / length : Vector3.UnitX;
+                    float stiffness = Math.Min(joint.Stiffness, 0.04f * effective / (dt * dt));
+                    float damping = Math.Min(joint.Damping, 0.2f * effective / dt);
+                    force = along * (stiffness * (length - joint.RestLength) + damping * Vector3.Dot(rv, along));
+                }
+                joint.Load = force.Length();
+                if (joint.Load > joint.BreakLoad) { joint.Broken = true; continue; }
+                if (joint.Load <= 0) continue;
+                Push(data.A, fa, force * dt);
+                Push(data.B, fb, force * -dt);
+            }
+        }
+
+        private bool Moving(Patch p)
+        {
+            foreach (int i in p.Index)
+                if (Velocity(i).LengthSquared() > 4 * SleepSpeed * SleepSpeed) return true;
+            return false;
+        }
+
+        private void Drive(JointData data, float dt)
+        {
+            MatterJoint joint = data.Joint;
+            Vector3 axis = joint.Axis;
+            Frame pivot = data.A.Body < 0 ? Solve(data.B) : Solve(data.A);
+            Spin(data.B.Body, pivot.Point, axis, out float inertiaB, out float speedB);
+            float inertiaA = 0, speedA = 0;
+            if (data.A.Body >= 0 && !_bodies[data.A.Body].Anchored)
+                Spin(data.A.Body, pivot.Point, axis, out inertiaA, out speedA);
+            joint.PointA = joint.PointB = pivot.Point;
+            if (!(inertiaB > 0)) return;
+            float reduced = inertiaA > 0 ? inertiaA * inertiaB / (inertiaA + inertiaB) : inertiaB;
+            float relative = speedB - speedA;
+            joint.Angle += relative * dt;
+            float torque;
+            if (joint.Kind == MatterJointKind.Torsion)
+            {
+                float stiffness = Math.Min(joint.Stiffness, 0.04f * reduced / (dt * dt));
+                float damping = Math.Min(joint.Damping, 0.2f * reduced / dt);
+                torque = -stiffness * (joint.Angle - joint.RestAngle) - damping * relative;
+            }
+            else
+            {
+                torque = (joint.TargetSpeed - relative) * reduced * Math.Min(1f / dt, 50f);
+                torque = Math.Max(-joint.MaxTorque, Math.Min(joint.MaxTorque, torque));
+            }
+            joint.Load = Math.Abs(torque);
+            if (joint.Load > joint.BreakLoad) { joint.Broken = true; return; }
+            Twist(data.B.Body, pivot.Point, axis, torque * dt / inertiaB);
+            if (inertiaA > 0) Twist(data.A.Body, pivot.Point, axis, -torque * dt / inertiaA);
+        }
+
+        private void Spin(int body, Vector3 pivot, Vector3 axis, out float inertia, out float speed)
+        {
+            double i2 = 0, l = 0;
+            foreach (int i in _bodies[body].Particles)
+            {
+                if (_body[i] != body || !IsAwake(_state[i])) continue;
+                Vector3 r = Position(i) - pivot;
+                r -= axis * Vector3.Dot(r, axis);
+                i2 += _mass[i] * r.LengthSquared();
+                l += _mass[i] * Vector3.Dot(axis, Vector3.Cross(r, Velocity(i)));
+            }
+            inertia = (float)i2;
+            speed = i2 > 0 ? (float)(l / i2) : 0;
+        }
+
+        private void Twist(int body, Vector3 pivot, Vector3 axis, float dOmega)
+        {
+            Vector3 net = Vector3.Zero;
+            foreach (int i in _bodies[body].Particles)
+            {
+                if (_body[i] != body || !IsAwake(_state[i])) continue;
+                Vector3 dv = Vector3.Cross(axis * dOmega, Position(i) - pivot);
+                net += dv * _mass[i];
+                AddVelocity(i, dv);
+            }
+            // A pivot away from the centre of mass needs a reaction there, taken by the support.
+            _ledger.ImpulseSupports.Add(net.X, net.Y, net.Z);
+        }
+    }
+}

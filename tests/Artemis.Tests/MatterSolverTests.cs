@@ -1,0 +1,317 @@
+using Artemis.Matter;
+using Quaternion = System.Numerics.Quaternion;
+using Vector3 = System.Numerics.Vector3;
+
+namespace Artemis.Tests;
+
+public class MatterSolverTests
+{
+    private static MatterWorld World(int dim, float h, float c, bool gravity = false, int capacity = 20000, bool ground = true) =>
+        new(new MatterWorldSettings
+        {
+            Dimensions = dim, Spacing = h, SoundSpeedLimit = c, Capacity = capacity, AirDensity = 0,
+            Gravity = gravity ? new Vector3(0, -9.81f, 0) : Vector3.Zero,
+            BoundsMin = new Vector3(-100, ground ? 0 : -100, -100), BoundsMax = new Vector3(100, 100, 100),
+            SolidBounds = ground ? MatterBounds.MinY : MatterBounds.None,
+        });
+
+    private static MatterMaterial M(string id) => MatterMaterials.ById(id);
+
+    private static void Run(MatterWorld w, float seconds)
+    {
+        float target = w.Time + seconds;
+        for (int i = 0; i < 100000 && w.Time < target - seconds * 1e-4f; i++)
+            w.Advance(target - w.Time, 2000);
+    }
+
+    private static void AssertFinite(MatterWorld w)
+    {
+        for (int i = 0; i < w.Count; i++)
+            Assert.True(float.IsFinite(w.X[i] + w.Y[i] + w.Z[i] + w.VX[i] + w.VY[i] + w.VZ[i] + w.Temperature[i]), $"particle {i}");
+    }
+
+    [Fact]
+    public void Presets_AreNumerousAndDistinct()
+    {
+        Assert.True(MatterMaterials.All.Count >= 80, $"{MatterMaterials.All.Count}");
+        Assert.Equal(MatterMaterials.All.Count, MatterMaterials.All.Select(m => m.Id).Distinct().Count());
+        Assert.All(MatterMaterials.All, m => Assert.True(m.Density > 0 && m.Name.Length > 0 && m.NameIt.Length > 0, m.Id));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void FreeBlock_ConservesMomentumAndDoesNotGainEnergy(int dim)
+    {
+        using var w = World(dim, 0.05f, 200, ground: false);
+        int id = w.AddBody(new BoxShape(0.5f, 0.4f, 0.4f), M("aluminium_6061"), Vector3.Zero, Quaternion.Identity, new Vector3(3, 1, 0));
+        // An internal disturbance: the two halves move apart.
+        w.ApplyImpulse(new Vector3(-0.2f, 0, 0), 0.15f, new Vector3(-2f, 0, 0));
+        w.ApplyImpulse(new Vector3(0.2f, 0, 0), 0.15f, new Vector3(2f, 0, 0));
+        MatterVector p0 = w.TotalMomentum();
+        double e0 = w.GetEnergies().Total;
+        Run(w, 0.05f);
+        MatterVector p1 = w.TotalMomentum();
+        double e1 = w.GetEnergies().Total;
+        Assert.True(Math.Abs(p1.X - p0.X) < 1e-3 * Math.Abs(p0.X), $"{p0} -> {p1}");
+        Assert.True(Math.Abs(p1.Y - p0.Y) < 1e-3 * Math.Abs(p0.X), $"{p0} -> {p1}");
+        Assert.True(e1 < e0 * 1.03 && e1 > e0 * 0.6, $"energy {e0} -> {e1}");
+        Assert.Equal(1, w.CountFragments(id));
+        Assert.Equal(0f, w.GetBodyStats(id).Damage);
+        AssertFinite(w);
+    }
+
+    [Fact]
+    public void Wall_StaysIntactUnderGravityAndFallsAsleep()
+    {
+        using var w = World(2, 0.1f, 200, gravity: true);
+        int id = w.AddBody(new BoxShape(2f, 1.5f), M("brick"), new Vector3(0, 0.75f, 0), Quaternion.Identity, Vector3.Zero);
+        Run(w, 5f);
+        MatterBodyStats s = w.GetBodyStats(id);
+        Assert.Equal(0f, s.Damage);
+        Assert.True(s.Max.Y > 1.35f, $"height {s.Max.Y}");
+        Assert.Equal(0, w.AwakeCount);
+        float time = w.Time;
+        Assert.Equal(1f, w.Advance(1f, 1));
+        Assert.Equal(time + 1f, w.Time, 3);
+    }
+
+    [Fact]
+    public void GlassPlate_ShattersWhereSteelDentsInOnePiece()
+    {
+        (int fragments, float bulge) Strike(string plate)
+        {
+            using var w = World(2, 0.002f, 3000, ground: false);
+            int id = w.AddBody(new BoxShape(0.008f, 0.12f), M(plate), Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+            w.SetAnchored(new Vector3(0, 0.06f, 0), 0.008f, true);
+            w.SetAnchored(new Vector3(0, -0.06f, 0), 0.008f, true);
+            w.AddBody(new SphereShape(0.012f), M("steel_tool"), new Vector3(-0.02f, 0, 0), Quaternion.Identity, new Vector3(120, 0, 0));
+            Run(w, 6e-4f);
+            AssertFinite(w);
+            return (w.CountFragments(id), w.GetBodyStats(id).Max.X);
+        }
+        var glass = Strike("glass");
+        var steel = Strike("steel_mild");
+        Assert.True(glass.fragments >= 8, $"glass {glass}");
+        Assert.True(steel.fragments <= 3, $"steel {steel}");
+        Assert.True(steel.bulge > 0.0055f, $"steel should be permanently dented: {steel}");
+    }
+
+    [Fact]
+    public void RubberBall_Bounces()
+    {
+        float Rebound(string material)
+        {
+            using var w = World(2, 0.02f, 150, gravity: true);
+            int id = w.AddBody(new SphereShape(0.1f), M(material), new Vector3(0, 0.6f, 0), Quaternion.Identity, Vector3.Zero);
+            float highest = 0;
+            bool hit = false;
+            for (int step = 0; step < 120; step++)
+            {
+                Run(w, 0.01f);
+                var s = w.GetBodyStats(id);
+                if (s.MeanVelocity.Y > 0) hit = true;
+                if (hit) highest = Math.Max(highest, s.CenterOfMass.Y);
+            }
+            return highest;
+        }
+        float rubber = Rebound("rubber"), clay = Rebound("clay_fired");
+        Assert.InRange(rubber, 0.25f, 0.62f);
+        Assert.True(rubber > clay, $"rubber {rubber}, clay {clay}");
+    }
+
+    [Fact]
+    public void SandPiles_WaterSpreads()
+    {
+        (float height, float width) Pour(string id)
+        {
+            using var w = World(2, 0.02f, 40, gravity: true);
+            var points = new List<Vector3>();
+            for (int i = 0; i < 16; i++)
+                for (int j = 0; j < 30; j++)
+                    points.Add(new Vector3((i - 8) * 0.021f + (j % 2) * 0.005f, 0.02f + j * 0.021f, 0));
+            int body = w.AddLoose(points.ToArray(), M(id), Vector3.Zero);
+            Run(w, 3f);
+            AssertFinite(w);
+            var s = w.GetBodyStats(body);
+            return (s.CenterOfMass.Y, s.Max.X - s.Min.X);
+        }
+        var sand = Pour("sand");
+        var water = Pour("water");
+        Assert.True(water.width > 1.5f * sand.width, $"sand {sand}, water {water}");
+        Assert.True(water.height < 0.6f * sand.height, $"sand {sand}, water {water}");
+    }
+
+    [Fact]
+    public void Buoyancy_IronSinksBalsaFloats()
+    {
+        float Settle(string material)
+        {
+            using var w = World(2, 0.02f, 40, gravity: true);
+            w.Settings.BoundsMin = new Vector3(-0.3f, 0, -1);
+            w.Settings.BoundsMax = new Vector3(0.3f, 10, 1);
+            w.Settings.SolidBounds = MatterBounds.MinY | MatterBounds.MinX | MatterBounds.MaxX;
+            var water = Enumerable.Range(0, 420).Select(k => new Vector3((k % 28 - 13.5f) * 0.021f + (k % 5) * 0.0005f, 0.012f + (k / 28) * 0.019f, 0)).ToArray();
+            w.AddLoose(water, M("water"), Vector3.Zero);
+            Run(w, 1f);
+            int body = w.AddBody(new BoxShape(0.1f, 0.1f), M(material), new Vector3(0, 0.45f, 0), Quaternion.Identity, Vector3.Zero);
+            Assert.True(body >= 0);
+            Run(w, 3f);
+            AssertFinite(w);
+            return w.GetBodyStats(body).CenterOfMass.Y;
+        }
+        float iron = Settle("iron"), balsa = Settle("balsa");
+        Assert.True(balsa > iron + 0.1f, $"iron {iron}, balsa {balsa}");
+    }
+
+    [Fact]
+    public void Heating_MeltsThenFreezesAndKeepsMass()
+    {
+        using var w = World(2, 0.02f, 100, gravity: true);
+        int id = w.AddBody(new BoxShape(0.2f, 0.2f), M("tin"), new Vector3(0, 0.1f, 0), Quaternion.Identity, Vector3.Zero);
+        double mass = w.TotalMass();
+        w.Heat(new Vector3(0, 0.1f, 0), 1f, 400);
+        Run(w, 0.3f);
+        Assert.True(w.GetBodyStats(id).Damage > 0.99f);
+        Assert.True(((MatterState)w.State[0] & MatterState.Liquid) != 0);
+        w.Heat(new Vector3(0, 0.1f, 0), 2f, -500);
+        Run(w, 0.1f);
+        Assert.True(((MatterState)w.State[0] & MatterState.Liquid) == 0);
+        Assert.True(w.GetBodyStats(id).Damage < 0.99f);
+        Assert.Equal(mass, w.TotalMass(), 8);
+    }
+
+    [Fact]
+    public void Burning_ConsumesMassAndLedgerBalances()
+    {
+        using var w = World(2, 0.02f, 100, gravity: true);
+        w.Settings.ThermalRateScale = 10;
+        w.AddBody(new BoxShape(0.2f, 0.1f), M("pine"), new Vector3(0, 0.05f, 0), Quaternion.Identity, Vector3.Zero);
+        double initial = w.TotalMass();
+        w.Heat(new Vector3(-0.1f, 0.05f, 0), 0.04f, 600);
+        Run(w, 3f);
+        Assert.True(w.Ledger.MassBurned > 0.5 * initial, $"burned {w.Ledger.MassBurned} of {initial}");
+        Assert.Equal(w.Ledger.MassPresent, w.TotalMass(), 6);
+        Assert.Contains((ushort)MatterMaterials.IndexOf(M("ash")), w.Material.ToArray());
+        AssertFinite(w);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Snapshot_RestoresBitIdentically(int dim)
+    {
+        using var w = World(dim, 0.05f, 150, gravity: true);
+        w.AddBody(new BoxShape(0.4f, 0.4f, 0.3f), M("glass"), new Vector3(0, 0.2f, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddBody(new SphereShape(0.1f), M("lead"), new Vector3(-0.5f, 0.25f, 0), Quaternion.Identity, new Vector3(30, 0, 0));
+        Run(w, 0.01f);
+        MatterSnapshot snapshot = w.Save();
+        Run(w, 0.02f);
+        float[] x = w.X.ToArray(), vy = w.VY.ToArray(), t = w.Temperature.ToArray(), damage = w.Damage.ToArray();
+        w.Restore(snapshot);
+        Run(w, 0.02f);
+        Assert.Equal(x, w.X.ToArray());
+        Assert.Equal(vy, w.VY.ToArray());
+        Assert.Equal(t, w.Temperature.ToArray());
+        Assert.Equal(damage, w.Damage.ToArray());
+    }
+
+    [Fact]
+    public void Simulation_IsIndependentOfThreadCount()
+    {
+        float[] Simulate(int threads)
+        {
+            using var w = new MatterWorld(new MatterWorldSettings { Dimensions = 2, Spacing = 0.02f, SoundSpeedLimit = 150, Threads = threads });
+            w.AddBody(new BoxShape(0.8f, 0.8f), M("concrete"), new Vector3(0, 0.4f, 0), Quaternion.Identity, Vector3.Zero);
+            w.AddBody(new SphereShape(0.1f), M("iron"), new Vector3(-0.7f, 0.5f, 0), Quaternion.Identity, new Vector3(40, 0, 0));
+            Run(w, 0.02f);
+            return w.X.ToArray();
+        }
+        Assert.Equal(Simulate(1), Simulate(4));
+    }
+
+    [Fact]
+    public void AbsurdInput_ProducesNoNaN()
+    {
+        using var w = World(3, 0.05f, 20, gravity: true);
+        w.AddBody(new BoxShape(0.4f, 0.4f, 0.4f), M("granite"), new Vector3(0, 0.2f, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddBody(new SphereShape(0.1f), M("tungsten"), new Vector3(-0.6f, 0.2f, 0), Quaternion.Identity, new Vector3(10000, 0, 0));
+        w.ApplyImpulse(new Vector3(0, 0.2f, 0), 0.1f, new Vector3(float.NaN, 0, 0));
+        for (int i = 0; i < 40; i++) w.Advance(0.001f, 100);
+        AssertFinite(w);
+        Assert.Equal(w.Ledger.MassPresent, w.TotalMass(), 6);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void SpawnOverlapIsRejected_AndBondsStayPaired(int dim)
+    {
+        using var w = World(dim, 0.05f, 150, gravity: true);
+        int block = w.AddBody(new BoxShape(0.4f, 0.4f, 0.4f), M("brick"), new Vector3(0, 0.2f, 0), Quaternion.Identity, Vector3.Zero);
+        Assert.Equal(-1, w.AddBody(new BoxShape(0.2f, 0.2f, 0.2f), M("brick"), new Vector3(0, 0.3f, 0), Quaternion.Identity, Vector3.Zero));
+        Assert.True(w.Overlaps(new SphereShape(0.1f), new Vector3(0, 0.2f, 0), Quaternion.Identity));
+        w.AddBody(new SphereShape(0.1f), M("iron"), new Vector3(-0.5f, 0.2f, 0), Quaternion.Identity, new Vector3(40, 0, 0));
+        Run(w, 0.05f);
+        int ends = 0;
+        for (int i = 0; i < w.Count; i++)
+            if ((w.State[i] & (byte)MatterState.Alive) != 0) ends += w.Probe(i).Bonds;
+        Assert.Equal(0, ends % 2);
+        Assert.True(w.GetBodyStats(block).Damage > 0);
+        Assert.True(double.IsFinite(w.GetEnergies().Total));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Joints_PinHoldsAndRopeCarriesAWeight(int dim)
+    {
+        using var w = World(dim, 0.05f, 150, gravity: true);
+        // A bar pinned to the world at one end swings like a pendulum.
+        int bar = w.AddBody(new BoxShape(0.6f, 0.1f, 0.1f), M("oak"), new Vector3(0.3f, 2f, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddPin(-1, bar, new Vector3(0, 2f, 0));
+        int rope = w.AddRope(new Vector3(2, 2, 0), new Vector3(2, 1.5f, 0), M("nylon"));
+        int weight = w.AddBody(new SphereShape(0.1f), M("iron"), new Vector3(2, 1.36f, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddPin(-1, rope, new Vector3(2, 2, 0));
+        w.AddPin(rope, weight, new Vector3(2, 1.47f, 0));
+        for (int k = 0; k < 8; k++) Run(w, 0.05f);
+        var s = w.GetBodyStats(bar);
+        Assert.True(s.CenterOfMass.Y < 1.93f && s.CenterOfMass.Y > 1.55f, $"bar {s.CenterOfMass}");
+        Assert.False(w.Joints[0].Broken);
+        Assert.True(Vector3.Distance(w.Joints[0].PointB, new Vector3(0, 2, 0)) < 0.08f, $"pin end {w.Joints[0].PointB}, load {w.Joints[0].Load}");
+        var hung = w.GetBodyStats(weight);
+        Assert.InRange(hung.CenterOfMass.Y, 1.0f, 1.45f);
+        AssertFinite(w);
+    }
+
+    [Fact]
+    public void Motor_SpinsAWheel()
+    {
+        using var w = World(2, 0.05f, 150, ground: false);
+        int wheel = w.AddBody(new SphereShape(0.25f), M("steel_mild"), Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+        w.AddPin(-1, wheel, Vector3.Zero);
+        w.AddMotor(-1, wheel, Vector3.Zero, Vector3.UnitZ, 10f, 500f);
+        Run(w, 0.5f);
+        float l = 0, i2 = 0;
+        for (int i = 0; i < w.Count; i++)
+        {
+            l += w.X[i] * w.VY[i] - w.Y[i] * w.VX[i];
+            i2 += w.X[i] * w.X[i] + w.Y[i] * w.Y[i];
+        }
+        Assert.InRange(l / i2, 7f, 11f);
+        Assert.Equal(0f, w.GetBodyStats(wheel).Damage);
+    }
+
+    [Fact]
+    public void SteadySteps_DoNotAllocate()
+    {
+        using var w = World(2, 0.02f, 150, gravity: true);
+        w.Settings.AllowSleeping = false;
+        w.AddBody(new BoxShape(1f, 0.8f), M("steel_mild"), new Vector3(0, 0.4f, 0), Quaternion.Identity, Vector3.Zero);
+        for (int i = 0; i < 300; i++) w.Advance(1f, 1);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 200; i++) w.Advance(1f, 1);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < 1024, $"{allocated} bytes");
+    }
+}

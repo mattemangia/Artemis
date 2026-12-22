@@ -905,6 +905,40 @@ string csv = exporter.ExportToCSV();
 
 ---
 
+## Matter: bonded particles
+
+`Artemis.Matter` is a bonded-particle solver for solids, grains, liquids, detonation gas and explosive materials, in 2D (z locked, a slab one spacing deep) and 3D, in SI units.
+
+```csharp
+using var world = new MatterWorld(new MatterWorldSettings { Dimensions = 2, Spacing = 0.05f, SoundSpeedLimit = 200 });
+int wall = world.AddBody(new BoxShape(2f, 1.5f), MatterMaterials.ById("brick"), new Vector3(0, 0.75f, 0), Quaternion.Identity, Vector3.Zero);
+world.AddBody(new SphereShape(0.15f), MatterMaterials.ById("iron"), new Vector3(-3, 1, 0), Quaternion.Identity, new Vector3(30, 0, 0));
+world.Advance(1f / 60, 2000);          // returns the time really simulated
+ReadOnlySpan<float> x = world.X;       // also Y, Z, VX.., Temperature, Damage, Material, Body, State
+```
+
+* **Model.** Hexagonal (2D) or FCC (3D) lattice of central-force bonds: elastic, then plastic flow with hardening, strain-rate strengthening and thermal softening, or brittle fracture. Unbonded particles collide with friction, cohesion and viscosity. Mixed bonds take the weaker side.
+* **Time step.** `0.3 h / SoundSpeedLimit`, shorter when something moves fast. Stiffness is capped to that wave speed and fracture strains are rescaled accordingly.
+* **Materials.** Over 100 editable presets (`MatterMaterials`); call `RefreshMaterials()` after editing one in use.
+* **Phases.** Melting, re-solidification, burning with mass accounting.
+* **Joints.** Pins, hinges, springs, torsion springs, motors, ropes; breakable. `SetCollision` turns contacts between two bodies off.
+* **Bookkeeping.** `Ledger` records all mass and impulse entering or leaving; `Save`/`Restore` continue bit for bit; results do not depend on the thread count.
+* **Sleeping.** Resting particles and bodies cost almost nothing.
+
+### Limits
+
+* 2D is a thin slab, not an axisymmetric section.
+* Fracture depends on the particle spacing, as in any local-strain lattice model; material numbers are real, but results are not engineering predictions.
+* Liquids are soft contact spheres: they flow and float solids, but two still liquid layers do not overturn by density.
+* Ballistic perforation, detonation and blast behaviour are **not validated by tests**.
+* There is no rigid-body fast path: intact bodies cost as much as broken ones while awake.
+
+### Benchmarks
+
+```bash
+MATTER_BENCH=1 dotnet test tests/Artemis.Tests -c Release --filter FullyQualifiedName~MatterBenchmarks --logger "console;verbosity=detailed"
+```
+
 ## Modifiers
 
 Modifiers are higher-level systems that combine forces, particles, and bodies, allowing you to layer environmental effects on top of simulation.
