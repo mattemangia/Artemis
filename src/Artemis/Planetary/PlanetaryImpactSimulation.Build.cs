@@ -8,14 +8,19 @@ namespace Artemis.Planetary
     {
         private int _bodyCounter;
         /// <summary>Damped steps used to bring a new body to hydrostatic equilibrium.</summary>
-        public int RelaxationSteps { get; set; } = 60;
+        public int RelaxationSteps { get; set; } = DefaultRelaxationSteps;
+        private const int DefaultRelaxationSteps = 60;
 
         /// <summary>
         /// Two bodies with particle counts proportional to their volume (equal spacing). Relative
         /// velocity and impact parameter are kept; bodies closer than 1.2 radii sums are moved back
         /// along their two body orbit. The local origin is the barycentre.
         /// </summary>
-        public static PlanetaryImpactSimulation FromBodies(CelestialBody a, CelestialBody b, int particleBudget, int dimensions)
+        public static PlanetaryImpactSimulation FromBodies(CelestialBody a, CelestialBody b, int particleBudget, int dimensions) =>
+            FromBodies(a, b, particleBudget, dimensions, null);
+
+        internal static PlanetaryImpactSimulation FromBodies(CelestialBody a, CelestialBody b, int particleBudget, int dimensions,
+            ImpactPreparation? prepared)
         {
             var sim = new PlanetaryImpactSimulation(dimensions);
             var pa = a.Clone();
@@ -61,21 +66,26 @@ namespace Artemis.Planetary
             pa.Position = x - r * (pb.Mass / m); pa.Velocity = v - w * (pb.Mass / m);
             pb.Position = x + r * (pa.Mass / m); pb.Velocity = v + w * (pa.Mass / m);
 
-            double va = Math.Pow(pa.Radius, dimensions), vb = Math.Pow(pb.Radius, dimensions);
-            int minimum = Math.Max(30, particleBudget / 500);
-            int nb = (int)Math.Round(particleBudget * vb / (va + vb));
-            nb = Math.Max(minimum, Math.Min(particleBudget - minimum, nb));
+            SplitBudget(pa, pb, particleBudget, dimensions, out int na, out int nb);
             double speed = Math.Sqrt(w.MagnitudeSquared + 2 * Kepler.G * m / (pa.Radius + pb.Radius));
-            sim.AddBody(pa, particleBudget - nb, true, speed);
-            sim.AddBody(pb, nb, true, speed);
+            if (prepared == null)
+            {
+                sim.AddBody(pa, na, true, speed);
+                sim.AddBody(pb, nb, true, speed);
+            }
+            else
+            {
+                sim.AddPrepared(prepared, 0, pa, speed);
+                sim.AddPrepared(prepared, 1, pb, speed);
+            }
             return sim;
         }
 
         private static Vector3D Flat(Vector3D v) => new Vector3D(v.X, v.Y, 0);
 
-        private struct LayerSpec { public PlanetLayer Layer; public double MassFraction, Speed, Density; }
+        internal struct LayerSpec { public PlanetLayer Layer; public double MassFraction, Speed, Density; }
 
-        private static List<LayerSpec> Layers(CelestialBody body, double referenceSpeed)
+        internal static List<LayerSpec> Layers(CelestialBody body, double referenceSpeed)
         {
             var list = new List<LayerSpec>();
             double vesc = body.EscapeVelocity;
@@ -139,78 +149,27 @@ namespace Artemis.Planetary
         /// <summary>
         /// Builds a body in hydrostatic equilibrium (also while running) at its world position and
         /// velocity, spinning as given. <paramref name="particles"/> 0 matches the current spacing.
+        /// Blocks while relaxing unless the body is cached (see <see cref="Prepare"/>).
         /// Returns the body index.
         /// </summary>
         public int AddBody(CelestialBody body, int particles = 0, bool relax = true, double referenceSpeed = 0)
         {
-            var layers = Layers(body, referenceSpeed);
-            double radius = body.Radius, mass = body.Mass;
-
-            // Density scale that gives exactly this mass inside this radius.
-            double lo = Math.Log(1e-4), hi = Math.Log(1e4);
-            for (int i = 0; i < 50; i++)
-            {
-                double mid = 0.5 * (lo + hi);
-                if (Profile(layers, mass, radius, Math.Exp(mid), null, null) > 0) lo = mid; else hi = mid;
-            }
-            double scale = Math.Exp(0.5 * (lo + hi));
-
-            // Reference volume of one particle (equal for all layers of the body).
-            double thickness = Dimensions == 3 ? 1 : 4.0 / 3.0 * radius;
-            double reference = 0;
-            foreach (var l in layers) reference += l.MassFraction * mass / (scale * l.Density * thickness);
-            if (particles <= 0)
-            {
-                double cell = _unitsSet ? (Dimensions == 2 ? Math.Sqrt(3) / 2 * _lu * _lu : _lu * _lu * _lu / Math.Sqrt(2)) : reference / 2000;
-                particles = (int)Math.Max(8, Math.Min(40000, reference / cell));
-            }
-            double v0 = reference / particles;
-            double spacing = Dimensions == 2 ? Math.Sqrt(v0 * 2 / Math.Sqrt(3)) : Math.Pow(v0 * Math.Sqrt(2), 1.0 / 3.0);
-
-            double speed = 0;
-            foreach (var l in layers) speed = Math.Max(speed, l.Speed);
-            if (!_unitsSet)
-            {
-                _lu = spacing;
-                _vu = Math.Max(Math.Max(speed, referenceSpeed), body.EscapeVelocity);
-                _mu = mass / particles;
-                _tu = _lu / _vu;
-                _g = (float)(Kepler.G * _mu / (_lu * _vu * _vu));
-                _unitsSet = true;
-                Origin = Count == 0 && Origin == Vector3D.Zero ? body.Position : Origin;
-            }
-
-            var piece = new PlanetaryImpactSimulation(Dimensions)
-            {
-                _lu = _lu, _vu = _vu, _mu = _mu, _tu = _tu, _g = _g, _unitsSet = true,
-                _softening = (float)(0.6 * spacing / _lu), Courant = Courant, Theta = Theta,
-            };
-            piece.Fill(body, layers, particles, scale, spacing, v0);
-            if (relax) piece.Relax(RelaxationSteps);
-
-            int id = _bodyCounter++;
-            int start = Count;
-            EnsureCapacity(start + piece.Count);
-            var offset = (body.Position - Origin) / _lu;
-            var drift = (body.Velocity - FrameVelocity) / _vu;
-            var spin = body.SpinPeriod == 0 ? Vector3D.Zero : body.SpinAxis.Normalized * (2 * Math.PI / body.SpinPeriod * _tu);
-            if (Dimensions == 2) { offset.Z = 0; drift.Z = 0; spin = new Vector3D(0, 0, spin.Z); }
-            for (int i = 0; i < piece.Count; i++)
-            {
-                int j = start + i;
-                var local = new Vector3D(piece._x[i], piece._y[i], piece._z[i]);
-                var velocity = drift + Vector3D.Cross(spin, local);
-                _x[j] = (float)(local.X + offset.X); _y[j] = (float)(local.Y + offset.Y); _z[j] = (float)(local.Z + offset.Z);
-                _vx[j] = (float)velocity.X; _vy[j] = (float)velocity.Y; _vz[j] = (float)velocity.Z;
-                _u[j] = 0; _du[j] = 0;
-                _m[j] = piece._m[i]; _v0[j] = piece._v0[i]; _sp[j] = piece._sp[i]; _b[j] = piece._b[i];
-                _t0[j] = piece._t0[i]; _coh[j] = piece._coh[i]; _layer[j] = piece._layer[i]; _body[j] = id;
-            }
-            Count = start + piece.Count;
-            _softening = start == 0 ? piece._softening : Math.Max(_softening, piece._softening);
-            _dirty = _outputDirty = true;
-            return id;
+            if (particles <= 0) particles = MatchingParticles(body);
+            var template = GetTemplate(body, particles, Dimensions, relax ? RelaxationSteps : 0, referenceSpeed, -1, null);
+            return Insert(template, body, referenceSpeed);
         }
+
+        // Particle count giving the spacing already in use.
+        internal int MatchingParticles(CelestialBody body)
+        {
+            if (!_unitsSet) return 2000;
+            double cell = Dimensions == 2 ? Math.Sqrt(3) / 2 * _lu * _lu : _lu * _lu * _lu / Math.Sqrt(2);
+            double volume = Dimensions == 2 ? Math.PI * body.Radius * body.Radius : 4.0 / 3.0 * Math.PI * Math.Pow(body.Radius, 3);
+            return (int)Math.Max(8, Math.Min(40000, volume / cell));
+        }
+
+        internal int AddPrepared(ImpactPreparation job, int index, CelestialBody body, double referenceSpeed) =>
+            Insert(job.Templates[index], body, referenceSpeed);
 
         private void Fill(CelestialBody body, List<LayerSpec> layers, int n, double scale, double spacing, double v0)
         {
@@ -285,10 +244,11 @@ namespace Artemis.Planetary
             _dirty = true;
         }
 
-        private void Relax(int steps)
+        private void Relax(int steps, ImpactPreparation? job)
         {
             for (int k = 0; k < steps; k++)
             {
+                job?.Tick();
                 EnsureEvaluated();
                 StepInternal(_dtStable);
                 for (int i = 0; i < Count; i++) { _vx[i] *= 0.92f; _vy[i] *= 0.92f; _vz[i] *= 0.92f; _u[i] = 0; _du[i] = 0; }

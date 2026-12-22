@@ -2259,7 +2259,11 @@ var snapshot = sys.Save(); sys.Restore(snapshot);
 ```
 
 * Leapfrog with adaptive step; moons drift on exact Kepler orbits around their primary and receive perturbation kicks.
-* Belts, rings and debris are particles (`ParticleX/Y/Z`, `ParticleGroup`, `ParticleMass`): attracted, not attracting.
+* Belts, rings and debris are particles (`ParticleX/Y/Z`, `ParticleGroup`, `ParticleMass`): attracted by the
+  bodies; massive ones react on every body that pulls them. Massive debris outside the Roche limit collides and
+  sticks (`DebrisAccretion`), and lumps above `MoonletMass` become moons.
+* Black holes and neutron stars tear bodies apart at the tidal radius and swallow what comes close
+  (`CelestialBody.AccretedMass`, already part of their mass).
 * Small impactors leave craters (Collins et al. 2005 scaling) and eject particles. Comparable bodies become a
   particle cluster inside the running system, feel the tides of the others and settle back into bodies.
   Bodies inside a Roche limit are turned into particles the same way.
@@ -2271,6 +2275,17 @@ var snapshot = sys.Save(); sys.Restore(snapshot);
 * Fast spin flattens a body (`Oblateness`) and sheds its equator beyond `BreakUpPeriod`.
 * A detailed surface model attaches to `CelestialBody.SurfaceModel`, reads `Light`, `CoreHeatFlux`,
   `TidalHeating`, gravity and spin, and writes back through `OverrideSurface`.
+
+### Building particles without stalling
+
+Particle bodies are relaxed on a background task as soon as an encounter is predicted (`PreparationHorizon`)
+and cached by composition, size and particle count. If the collision arrives first, simulated time is held
+(`Advance` returns less than asked, the spheres stay) until they are ready: show `WaitingForPreparation`,
+`PreparationProgress` (`Preparing` is true whenever a build runs). While particles are active,
+`FrameBudgetMilliseconds` (default 10) makes `Advance` return early; it always takes at least one particle
+substep, which costs more than that for large 3D clusters. Set `BlockingPreparation = true` for headless runs
+and tests. `PlanetaryImpactSimulation.Prepare(a, b, particles, dimensions)` does the same for a standalone
+simulation.
 
 ### Particle impacts
 
@@ -2294,11 +2309,11 @@ hydrostatic initial bodies with iron core, mantle, crust, water/ice, gas and ste
 
 * The equation of state is not Tillotson/ANEOS: no phase changes; temperatures after strong shocks are indicative.
 * 2D bodies are discs with 3D (1/r^2) gravity.
-* Debris particles of the system do not attract; a disk left after a cluster settles cannot grow a moon.
-  Keep the cluster longer (`ImpactCluster.MaximumAge`) to watch moonlets form.
+* Debris particles of the system do not attract each other; their accretion is a statistical collision model.
+* Accretion onto black holes has no resolved disc: what passes the capture radius is swallowed.
 * The stand-in body of a cluster is driven by its particles: edits of its mass or radius are overwritten.
 * Climate, stellar evolution, tides and mass transfer are order of magnitude models.
-* Building a body relaxes it first, so a collision with many particles pauses for a moment when it starts.
+* Creating a prepared cluster and its first force evaluation still take a few tens of milliseconds in 3D.
 
 ## Planet surfaces
 

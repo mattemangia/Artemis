@@ -129,7 +129,7 @@ namespace Artemis.Tests
             Assert.True(o.OrbitingMass > 0.002 * mass, "orbiting " + o.OrbitingMass / mass);
             Assert.True(Math.Abs(sim.TotalMass - mass) < 1e-6 * mass);
             Assert.True(Math.Abs(sim.TotalEnergy() - energy) < 0.02 * Math.Abs(gravity));
-            Assert.True((sim.Momentum() - momentum).Magnitude < 0.01 * mass * 9000);
+            Assert.True((sim.Momentum() - momentum).Magnitude < 0.01 * mass * 9000, $"p {(sim.Momentum() - momentum).Magnitude / (mass * 9000)} orb {o.OrbitingMass / mass}");
             Assert.True((sim.AngularMomentum() - angular).Magnitude < 0.03 * angular.Magnitude);
             // Shock heating.
             sim.Energy(out _, out _, out _, out double heat);

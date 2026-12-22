@@ -44,6 +44,7 @@ namespace Artemis.Planetary
         private float _alpha;                  // kernel normalisation
         private float _softening = 0.6f;
         private readonly BarnesHutTree _tree = new();
+        private readonly ParallelOptions _parallel = new();
 
         // Persistent state, original order, internal units.
         private float[] _x = Array.Empty<float>(), _y = Array.Empty<float>(), _z = Array.Empty<float>();
@@ -289,6 +290,7 @@ namespace Artemis.Planetary
         {
             EnsureEvaluated();
             float h = 0.5f * dt;
+            for (int e = 0; e < _external.Count; e++) _tideImpulse[e] += _tideForce[e] * (0.5 * dt * _tu);
             _pvxFor(Count);
             for (int i = 0; i < Count; i++)
             {
@@ -304,6 +306,7 @@ namespace Artemis.Planetary
                 _vx[i] += _ax[i] * h; _vy[i] += _ay[i] * h; _vz[i] += _az[i] * h;
                 _u[i] = Math.Max(0, _u[i] + _du[i] * h);
             }
+            for (int e = 0; e < _external.Count; e++) _tideImpulse[e] += _tideForce[e] * (0.5 * dt * _tu);
             Time += dt * _tu;
             Origin += FrameVelocity * (dt * _tu);
             _outputDirty = true;
@@ -350,9 +353,10 @@ namespace Artemis.Planetary
             }
 
             _densityJob ??= DensityGroup;
-            Parallel.For(0, _tree.GroupCount, _densityJob);
+            Parallel.For(0, _tree.GroupCount, _parallel, _densityJob);
+            RemoveNetGravity(n);
             _forceJob ??= ForceGroup;
-            Parallel.For(0, _tree.GroupCount, _forceJob);
+            Parallel.For(0, _tree.GroupCount, _parallel, _forceJob);
 
             float dtMin = float.MaxValue;
             for (int s = 0; s < n; s++)
@@ -366,6 +370,22 @@ namespace Artemis.Planetary
             }
             _dtStable = dtMin;
             ApplyExternalForces();
+        }
+
+        // The tree is not exactly symmetric; self-gravity must not push the body as a whole.
+        private void RemoveNetGravity(int n)
+        {
+            double fx = 0, fy = 0, fz = 0, total = 0;
+            var order = _tree.Order;
+            for (int s = 0; s < n; s++)
+            {
+                double m = _m[order[s]];
+                fx += m * _sax[s]; fy += m * _say[s]; fz += m * _saz[s];
+                total += m;
+            }
+            if (total <= 0) return;
+            float x = (float)(fx / total), y = (float)(fy / total), z = (float)(fz / total);
+            for (int s = 0; s < n; s++) { _sax[s] -= x; _say[s] -= y; _saz[s] -= z; }
         }
 
         private void DensityGroup(int group)

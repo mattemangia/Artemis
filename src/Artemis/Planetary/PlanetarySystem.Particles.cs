@@ -24,7 +24,10 @@ namespace Artemis.Planetary
         /// <summary>Number of particles.</summary>
         public int ParticleCount { get; private set; }
 
-        private Vector3D[] _pr = Array.Empty<Vector3D>(), _pv = Array.Empty<Vector3D>(), _pa = Array.Empty<Vector3D>(), _dv = Array.Empty<Vector3D>();
+        private Vector3D[] _pr = Array.Empty<Vector3D>(), _pv = Array.Empty<Vector3D>(), _pa = Array.Empty<Vector3D>();
+        private Vector3D[] _last = Array.Empty<Vector3D>();   // absolute velocity at the last sync
+        private Vector3D[] _kicks = Array.Empty<Vector3D>();  // per chunk and perturber
+        private Vector3D[] _direct = Array.Empty<Vector3D>(); // velocity change paid by perturbers
         private CelestialBody?[] _host = Array.Empty<CelestialBody?>();
         private CelestialBody?[] _sink = Array.Empty<CelestialBody?>();
         private double[] _pm = Array.Empty<double>();
@@ -56,7 +59,7 @@ namespace Artemis.Planetary
             if (ParticleCount == _pr.Length)
             {
                 int cap = Math.Max(1024, ParticleCount * 2);
-                Array.Resize(ref _pr, cap); Array.Resize(ref _pv, cap); Array.Resize(ref _pa, cap); Array.Resize(ref _dv, cap);
+                Array.Resize(ref _pr, cap); Array.Resize(ref _pv, cap); Array.Resize(ref _pa, cap); Array.Resize(ref _last, cap); Array.Resize(ref _direct, cap);
                 Array.Resize(ref _host, cap); Array.Resize(ref _sink, cap); Array.Resize(ref _pm, cap);
                 Array.Resize(ref _group, cap);
                 Array.Resize(ref _px, cap); Array.Resize(ref _py, cap); Array.Resize(ref _pz, cap);
@@ -69,6 +72,7 @@ namespace Artemis.Planetary
             _sink[i] = null;
             _pm[i] = mass;
             _group[i] = group;
+            _last[i] = velocity;
             _particleDirty = true;
         }
 
@@ -171,23 +175,36 @@ namespace Artemis.Planetary
             _particleDt = _particleLag;
             _particleLag = 0;
             _particleJob ??= ParticleChunk;
-            Parallel.For(0, (ParticleCount + Chunk - 1) / Chunk, _particleJob);
+            int chunks = (ParticleCount + Chunk - 1) / Chunk;
+            if (_kicks.Length < chunks * _perturberCount) _kicks = new Vector3D[chunks * _perturberCount * 2];
+            Array.Clear(_kicks, 0, chunks * _perturberCount);
+            Parallel.For(0, chunks, _particleJob);
 
-            // Recoil: what a host's gravity gives to massive particles it takes from the host.
+            // Reaction: every change of momentum of a massive particle is taken from the bodies that
+            // pull it: each perturber pays for its own kick, the host for the rest.
             for (int i = 0; i < ParticleCount; i++)
             {
+                if (_pm[i] <= 0) continue;
                 var host = _host[i];
-                if (host == null || _pm[i] <= 0) continue;
-                host.Recoil += _dv[i] * _pm[i];
-                host.RecoilMass += _pm[i];
+                var velocity = _pv[i] + (host?.Velocity ?? Vector3D.Zero);
+                if (host != null) host.Recoil += (velocity - _last[i] - _direct[i]) * _pm[i];
+                _last[i] = velocity;
+            }
+            for (int k = 0; k < _perturberCount; k++)
+            {
+                var kick = Vector3D.Zero;
+                for (int c = 0; c < chunks; c++) kick += _kicks[c * _perturberCount + k];
+                _perturbers[k].Body.Velocity -= kick / _perturbers[k].Body.Mass;
             }
             foreach (var b in _bodies)
             {
-                if (b.RecoilMass <= 0) continue;
-                b.Velocity -= b.Recoil / (b.Mass + b.RecoilMass);
+                if (b.Recoil == Vector3D.Zero) continue;
+                b.Velocity -= b.Recoil / b.Mass;
                 b.Recoil = Vector3D.Zero;
-                b.RecoilMass = 0;
             }
+            // Absolute particle states are unchanged by the recoil.
+            for (int i = 0; i < ParticleCount; i++)
+                if (_pm[i] > 0) _pv[i] = _last[i] - (_host[i]?.Velocity ?? Vector3D.Zero);
 
             // Particles that hit a body give it their mass and momentum.
             int n = 0;
@@ -201,10 +218,10 @@ namespace Artemis.Planetary
                     _sink[i] = null;
                     if (_pm[i] > 0)
                     {
-                        var velocity = _pv[i] + (_host[i]?.Velocity ?? Vector3D.Zero);
                         double total = sink.Mass + _pm[i];
-                        sink.Velocity = (sink.Velocity * sink.Mass + velocity * _pm[i]) / total;
+                        sink.Velocity = (sink.Velocity * sink.Mass + _last[i] * _pm[i]) / total;
                         sink.Mass = total;
+                        if (IsCompact(sink)) { sink.AccretedMass += _pm[i]; AccretedMass += _pm[i]; }
                     }
                     continue;
                 }
@@ -214,19 +231,20 @@ namespace Artemis.Planetary
                     if (far > 2000 * Kepler.AU)
                     {
                         EscapedMass += _pm[i];
-                        LedgerMomentum += (_pv[i] + (_host[i]?.Velocity ?? Vector3D.Zero)) * _pm[i];
+                        LedgerMomentum += _last[i] * _pm[i];
                         continue;
                     }
                 }
                 if (n != i)
                 {
-                    _pr[n] = _pr[i]; _pv[n] = _pv[i]; _pa[n] = _pa[i]; _host[n] = _host[i];
+                    _pr[n] = _pr[i]; _pv[n] = _pv[i]; _pa[n] = _pa[i]; _last[n] = _last[i]; _host[n] = _host[i];
                     _pm[n] = _pm[i]; _group[n] = _group[i]; _sink[n] = null;
                 }
                 n++;
             }
             ParticleCount = n;
             _particleDirty = true;
+            AccreteDebris(_particleDt);
         }
 
         private void ParticleChunk(int chunk)
@@ -236,8 +254,8 @@ namespace Artemis.Planetary
             for (int i = chunk * Chunk; i < end; i++)
             {
                 var host = _host[i];
-                if (host == null) { _pr[i] += _pv[i] * dt; _dv[i] = Vector3D.Zero; continue; }
-                var before = _pv[i];
+                _direct[i] = Vector3D.Zero;
+                if (host == null) { _pr[i] += _pv[i] * dt; continue; }
                 var r = _pr[i];
                 var v = _pv[i] + _pa[i] * (0.5 * dt);
                 Kepler.Propagate(Kepler.G * host.Mass, ref r, ref v, dt);
@@ -250,15 +268,22 @@ namespace Artemis.Planetary
                     if (p.Body == host) continue;
                     var d = p.Position - pos;
                     double d2 = d.MagnitudeSquared;
-                    if (d2 < p.Body.Radius * p.Body.Radius && !p.Body.IsCluster) { _sink[i] = p.Body; break; }
-                    a += d * (Kepler.G * p.Mass / (d2 * Math.Sqrt(d2)));
+                    double capture = CaptureRadius(p.Body);
+                    if (d2 < capture * capture && !p.Body.IsCluster) { _sink[i] = p.Body; break; }
+                    var direct = d * (Kepler.G * p.Mass / (d2 * Math.Sqrt(d2)));
+                    a += direct;
+                    if (_pm[i] > 0)
+                    {
+                        _direct[i] += direct * dt;
+                        _kicks[chunk * _perturberCount + k] += direct * (_pm[i] * dt);
+                    }
                     var h = p.Position - host.Position;
                     double h2 = h.MagnitudeSquared;
                     // Indirect term: the host is accelerated too.
                     a -= h * (Kepler.G * p.Mass / (h2 * Math.Sqrt(h2) + 1));
                 }
                 // Inside the host, or falling back on a path that crosses its surface.
-                double r2 = r.MagnitudeSquared, hr = host.IsCluster ? 0 : host.Radius;
+                double r2 = r.MagnitudeSquared, hr = host.IsCluster ? 0 : CaptureRadius(host);
                 if (r2 < hr * hr) _sink[i] = host;
                 else if (r2 < 400 * hr * hr)
                 {
@@ -271,7 +296,6 @@ namespace Artemis.Planetary
                 _pr[i] = r;
                 _pv[i] = v;
                 _pa[i] = a;
-                _dv[i] = v - before;
             }
         }
 

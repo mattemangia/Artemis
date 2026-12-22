@@ -44,6 +44,11 @@ namespace Artemis.Planetary
         public double TrailInterval { get; set; } = 2 * Kepler.Day;
         /// <summary>Maximum trail samples per body.</summary>
         public int TrailLength { get; set; } = 200;
+        /// <summary>
+        /// While bodies are particles (and <see cref="BlockingPreparation"/> is off), <see cref="Advance"/>
+        /// returns after about this much wall time, taking at least one particle substep. 0 = no limit.
+        /// </summary>
+        public double FrameBudgetMilliseconds { get; set; } = 10;
         /// <summary>True while a giant impact waits to be resolved (Pause behaviour).</summary>
         public bool HasPendingImpact => _pending.Count > 0;
         private double _nextTrail;
@@ -144,8 +149,11 @@ namespace Artemis.Planetary
         {
             double done = 0;
             int budget = maxSubSteps;
-            while (budget > 0 && done < seconds && _pending.Count == 0)
+            if (!ResumeWaiting()) return 0;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (budget > 0 && done < seconds && _pending.Count == 0 && _waiting == null)
             {
+                if (FrameLimited && _clusters.Count > 0 && done > 0 && clock.Elapsed.TotalMilliseconds > FrameBudgetMilliseconds) break;
                 double remaining = seconds - done;
                 double dt = SuggestedStep();
                 if (dt >= remaining) dt = remaining;
@@ -236,7 +244,8 @@ namespace Artemis.Planetary
             Time += dt;
             SyncClusters(dt);
             UpdateBodies(dt);
-            DetectCollisions(dt);
+            if (_waiting == null) DetectCollisions(dt);
+            Predict();
             AccumulateParticles(dt);
         }
 
@@ -385,35 +394,48 @@ namespace Artemis.Planetary
                 }
                 else if (b != central) b.Primary = FindPrimary(b);
                 if (b.IsCluster) continue;
-                CheckRoche(b);
+                if (_waiting == null) CheckRoche(b);
                 if (!_bodies.Contains(b)) continue;
                 UpdatePhysics(b, dt);
             }
         }
 
-        private void CheckRoche(CelestialBody b)
+        // Distance inside which <paramref name="b"/> is torn apart by <paramref name="o"/>, 0 if it cannot be.
+        private static double RocheDistance(CelestialBody b, CelestialBody o)
         {
             // Small bodies are held by their own strength, not by gravity.
-            if (b.Radius < 2e5 || b.Kind == BodyKind.BlackHole) { b.TidalDisruption = false; return; }
+            if (o == b || o.IsCluster || b.Radius < 2e5 || b.Kind == BodyKind.BlackHole || b.Stage == StellarStage.NeutronStar) return 0;
+            // A compact object disrupts inside the tidal radius of its mass, far outside its surface.
+            if (IsCompact(o)) return o.Mass < 3 * b.Mass ? 0 : 1.6 * b.Radius * Math.Pow(o.Mass / b.Mass, 1.0 / 3.0);
+            if (o.Mass < 10 * b.Mass || b.Kind == BodyKind.Star) return 0;
+            return 0.8 * Kepler.RocheLimit(o.Radius, o.Density, b.Density);
+        }
+
+        private static bool IsCompact(CelestialBody b) => b.Kind == BodyKind.BlackHole || b.Stage == StellarStage.NeutronStar;
+
+        private void CheckRoche(CelestialBody b)
+        {
             CelestialBody? by = null;
             foreach (var o in _bodies)
             {
-                if (o == b || o.IsCluster || o.Mass < 10 * b.Mass) continue;
-                // A black hole disrupts inside the tidal radius of its mass, far outside its horizon.
-                double limit = o.Kind == BodyKind.BlackHole || o.Stage == StellarStage.NeutronStar
-                    ? 1.6 * b.Radius * Math.Pow(o.Mass / b.Mass, 1.0 / 3.0)
-                    : 0.8 * Kepler.RocheLimit(o.Radius, o.Density, b.Density);
-                if ((b.Position - o.Position).MagnitudeSquared < limit * limit) { by = o; break; }
+                double limit = RocheDistance(b, o);
+                if (limit > 0 && (b.Position - o.Position).MagnitudeSquared < limit * limit) { by = o; break; }
             }
             bool was = b.TidalDisruption;
-            b.TidalDisruption = by != null;
-            if (by == null || was) return;
+            if (by == null) { b.TidalDisruption = false; return; }
+            if (was) return;
+            var snapshot = b.Clone();
+            if (ImpactBehavior == GiantImpactBehavior.Simulate)
+            {
+                // Wait for the particles; the flag stays clear so this runs again.
+                if (!StartCluster(b, null)) return;
+            }
+            b.TidalDisruption = true;
             _events.Add(new PlanetaryEvent
             {
-                Kind = PlanetaryEventKind.RocheDisruption, Time = Time, Target = by, Impactor = b.Clone(),
-                Position = b.Position, RelativeSpeed = (b.Velocity - by.Velocity).Magnitude,
+                Kind = PlanetaryEventKind.RocheDisruption, Time = Time, Target = by, Impactor = snapshot,
+                Position = snapshot.Position, RelativeSpeed = (snapshot.Velocity - by.Velocity).Magnitude,
             });
-            if (ImpactBehavior == GiantImpactBehavior.Simulate && b.Kind != BodyKind.Star) StartCluster(b, null);
         }
 
         private void DetectCollisions(double dt)
@@ -444,8 +466,14 @@ namespace Artemis.Planetary
                             hit = true;
                     }
                     if (!hit) continue;
+                    if (!Collide(a, b))
+                    {
+                        // Time is held until the particles are ready.
+                        if (_waiting != null) return;
+                        a.TidalContact = b.TidalContact = false;
+                        continue;
+                    }
                     a.TidalContact = b.TidalContact = false;
-                    if (!Collide(a, b)) continue;
                     if (_pending.Count > 0) return;
                     i = -1; // the list changed
                     break;
@@ -453,11 +481,15 @@ namespace Artemis.Planetary
             }
         }
 
+        // Below this radius collisions are not resolved with particles.
+        private const double SmallBody = 1e5;
+
         private bool IsGiantPair(CelestialBody a, CelestialBody b)
         {
             if (ImpactBehavior != GiantImpactBehavior.Simulate) return false;
             bool sa = a.Kind == BodyKind.Star || a.Kind == BodyKind.BlackHole, sb = b.Kind == BodyKind.Star || b.Kind == BodyKind.BlackHole;
             if (sa != sb || a.Kind == BodyKind.BlackHole || b.Kind == BodyKind.BlackHole) return false;
+            if (Math.Max(a.Radius, b.Radius) < SmallBody) return false;
             return Math.Min(a.Mass, b.Mass) >= GiantImpactMassRatio * Math.Max(a.Mass, b.Mass);
         }
 
@@ -488,13 +520,16 @@ namespace Artemis.Planetary
 
             bool absorbing = big.Kind == BodyKind.BlackHole || big.Stage == StellarStage.NeutronStar
                 || (big.Kind == BodyKind.Star && small.Kind != BodyKind.Star);
-            if (!absorbing && small.Mass >= GiantImpactMassRatio * big.Mass)
+            if (!absorbing && small.Mass >= GiantImpactMassRatio * big.Mass && big.Radius >= SmallBody)
             {
                 ev.Kind = PlanetaryEventKind.GiantImpact;
                 _events.Add(ev);
                 switch (ImpactBehavior)
                 {
-                    case GiantImpactBehavior.Simulate: StartCluster(big, small); break;
+                    case GiantImpactBehavior.Simulate:
+                        if (StartCluster(big, small)) break;
+                        _events.Remove(ev);
+                        return false;
                     case GiantImpactBehavior.Pause:
                         ev.Impactor = small;
                         _pending.Add(ev);
@@ -601,6 +636,7 @@ namespace Artemis.Planetary
                 + Vector3D.Cross(other.Position - x, other.Velocity - v) * other.Mass;
             var ca = target.Composition;
             var cb = other.Composition;
+            if (IsCompact(target)) { target.AccretedMass += other.Mass; AccretedMass += other.Mass; }
             var composition = new Composition(
                 ca.Iron * target.Mass + cb.Iron * other.Mass, ca.Silicate * target.Mass + cb.Silicate * other.Mass,
                 ca.Water * target.Mass + cb.Water * other.Mass, ca.Gas * target.Mass + cb.Gas * other.Mass);
@@ -645,23 +681,34 @@ namespace Artemis.Planetary
         {
             _pending.Remove(impact);
             var target = impact.Target;
-            if (impact.Impactor != null)
-            {
-                var other = Find(impact.Impactor.Id);
-                if (other != null && other != target) Detach(other, target);
-            }
-            if (remnants.Count == 0) return;
+            var other = impact.Impactor == null ? null : Find(impact.Impactor.Id);
+            if (other == target) other = null;
+            double mass = target.Mass + (other?.Mass ?? 0);
+            var momentum = target.Velocity * target.Mass + (other == null ? Vector3D.Zero : other.Velocity * other.Mass);
+            if (remnants.Count == 0) { if (other != null) Merge(target, other); return; }
+            if (other != null) Detach(other, target);
+
             var main = remnants[0];
-            target.Mass = main.Mass;
-            target.Radius = main.Radius;
+            // What the listed remnants do not hold (small debris) stays with the main one.
+            double mainMass = mass;
+            var mainMomentum = momentum;
+            for (int i = 1; i < remnants.Count; i++)
+            {
+                mainMass -= remnants[i].Mass;
+                mainMomentum -= remnants[i].Velocity * remnants[i].Mass;
+            }
+            RehostParticles(target, target, true);
+            target.Mass = mainMass;
+            target.Radius = main.Radius * Math.Pow(mainMass / main.Mass, 1.0 / 3.0);
             target.Composition = main.Composition;
             target.Position = main.Position;
-            target.Velocity = main.Velocity;
+            target.Velocity = mainMomentum / mainMass;
             target.SpinAxis = main.SpinAxis;
             target.SpinPeriod = main.SpinPeriod;
             target.SurfaceTemperature = main.SurfaceTemperature;
             target.CoreTemperature = main.CoreTemperature;
             target.Craters.Clear();
+            RehostParticles(target, target, false);
             for (int i = 1; i < remnants.Count; i++) Add(remnants[i].Clone());
         }
 
@@ -693,7 +740,7 @@ namespace Artemis.Planetary
             var p = LedgerMomentum;
             foreach (var b in _bodies) p += b.Velocity * b.Mass;
             for (int i = 0; i < ParticleCount; i++)
-                if (_pm[i] > 0) p += (_pv[i] + (_host[i]?.Velocity ?? Vector3D.Zero)) * _pm[i];
+                if (_pm[i] > 0) p += _last[i] * _pm[i];
             return p;
         }
 

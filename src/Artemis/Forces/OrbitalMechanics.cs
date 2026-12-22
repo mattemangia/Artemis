@@ -410,6 +410,7 @@ namespace Artemis.Forces
             // Eccentricity vector
             var eVec = Vector3D.Cross(v, h) / mu - r.Normalized;
             double e = eVec.Magnitude;
+            const double circular = 1e-9;
 
             // Semi-major axis
             double rMag = r.Magnitude;
@@ -417,36 +418,33 @@ namespace Artemis.Forces
             double energy = vMag * vMag / 2 - mu / rMag;
             double a = -mu / (2 * energy);
 
-            // Inclination
-            double inc = Math.Acos(h.Z / hMag);
+            // Inclination from the reference normal (+Z, the XY plane is the reference plane).
+            var normal = h / hMag;
+            double inc = Math.Acos(Math.Max(-1.0, Math.Min(1.0, normal.Z)));
 
-            // Node vector
-            var n = Vector3D.Cross(Vector3D.Up, h);
+            // Ascending node direction, or +X for equatorial orbits.
+            var n = Vector3D.Cross(new Vector3D(0, 0, 1), h);
             double nMag = n.Magnitude;
-
-            // Longitude of ascending node
             double omega = 0;
-            if (nMag > 1e-10)
+            var node = new Vector3D(1, 0, 0);
+            if (nMag > 1e-10 * hMag)
             {
-                omega = Math.Acos(n.X / nMag);
-                if (n.Y < 0) omega = 2 * Math.PI - omega;
+                node = n / nMag;
+                omega = Math.Atan2(node.Y, node.X);
+                if (omega < 0) omega += 2 * Math.PI;
             }
+            var ahead = Vector3D.Cross(normal, node); // 90 degrees after the node, along the motion
 
-            // Argument of periapsis
+            // Argument of periapsis (0 for circular orbits, which then start at the node).
             double w = 0;
-            if (nMag > 1e-10 && e > 1e-10)
+            if (e > circular)
             {
-                w = Math.Acos(Vector3D.Dot(n, eVec) / (nMag * e));
-                if (eVec.Z < 0) w = 2 * Math.PI - w;
+                w = Math.Atan2(Vector3D.Dot(eVec, ahead), Vector3D.Dot(eVec, node));
+                if (w < 0) w += 2 * Math.PI;
             }
 
-            // True anomaly
-            double trueAnomaly = 0;
-            if (e > 1e-10)
-            {
-                trueAnomaly = Math.Acos(Vector3D.Dot(eVec, r) / (e * rMag));
-                if (Vector3D.Dot(r, v) < 0) trueAnomaly = 2 * Math.PI - trueAnomaly;
-            }
+            // True anomaly: angle from periapsis to the current position.
+            double trueAnomaly = Math.Atan2(Vector3D.Dot(r, ahead), Vector3D.Dot(r, node)) - w;
 
             // Eccentric anomaly
             double E = 2 * Math.Atan2(

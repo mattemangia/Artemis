@@ -14,6 +14,12 @@ namespace Artemis.Planetary
         public double EscapedMass { get; private set; }
         /// <summary>Mass lost to space by evaporation and surface models, kg.</summary>
         public double EvaporatedMass { get; private set; }
+        /// <summary>Total mass swallowed by black holes and neutron stars, kg (already part of their mass).</summary>
+        public double AccretedMass { get; private set; }
+
+        // Debris passing this close to a compact object falls into it (disc accretion is not resolved).
+        private static double CaptureRadius(CelestialBody b) => IsCompact(b) ? Math.Max(3 * b.Radius, 5e7) : b.Radius;
+
         /// <summary>Momentum carried by <see cref="EscapedMass"/> and <see cref="EvaporatedMass"/>.</summary>
         public Vector3D LedgerMomentum { get; private set; }
 
@@ -202,7 +208,7 @@ namespace Artemis.Planetary
                         {
                             // The envelope leaves as a planetary nebula.
                             double core = Math.Min(s.Mass, 0.45 * Stars.SolarMass + 0.1 * s.Mass);
-                            Eject(s, s.Mass - core, 3e4, 600);
+                            Eject(s, s.Mass - core, 1.3 * s.EscapeVelocity + 1.5e4, 600);
                             ChangeStage(s, StellarStage.WhiteDwarf);
                         }
                     }

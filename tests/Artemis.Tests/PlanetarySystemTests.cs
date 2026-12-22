@@ -95,7 +95,7 @@ namespace Artemis.Tests
         [Fact]
         public void CollisionRunsAsParticlesInPlaceAndSettlesWithoutLosingMass()
         {
-            var sys = new PlanetarySystem { ImpactParticles = 700, ImpactDimensions = 2, MaxStep = 600, ClusterSubSteps = 100 };
+            var sys = new PlanetarySystem { BlockingPreparation = true, ImpactParticles = 700, ImpactDimensions = 2, MaxStep = 600, ClusterSubSteps = 100 };
             var sun = sys.Add(PlanetaryPresets.Sun(), false);
             var (earth, theia) = PlanetaryPresets.Theia(1.05, 30);
             var at = new Vector3D(Kepler.AU, 0, 0);
@@ -123,7 +123,7 @@ namespace Artemis.Tests
             Assert.False(merged.IsCluster);
             Assert.InRange(merged.Mass / 6e24, 0.85, 1.0);
             Assert.InRange(sys.TotalMass() / mass, 1 - 1e-6, 1 + 1e-6);
-            Assert.True((sys.TotalMomentum() - momentum).Magnitude < 3e-3 * momentum.Magnitude);
+            Assert.True((sys.TotalMomentum() - momentum).Magnitude < 3e-3 * momentum.Magnitude, "drift " + (sys.TotalMomentum() - momentum).Magnitude / momentum.Magnitude);
             Assert.InRange((merged.Position - sun.Position).Magnitude / Kepler.AU, 0.98, 1.02);
             Assert.True(merged.SurfaceTemperature > 2000);
             Assert.True(merged.State.Molten > 0.5f);
@@ -136,7 +136,7 @@ namespace Artemis.Tests
         [Fact]
         public void BodyInsideRocheLimitIsTornApart()
         {
-            var sys = new PlanetarySystem { ImpactParticles = 500, MaxStep = 300, ClusterSubSteps = 50 };
+            var sys = new PlanetarySystem { BlockingPreparation = true, ImpactParticles = 500, MaxStep = 300, ClusterSubSteps = 50 };
             var saturn = sys.Add(PlanetaryPresets.Planet("Saturn"), false);
             var moon = new CelestialBody { Name = "Icy", Kind = BodyKind.Moon, Mass = 4e20, Radius = 4.5e5, Composition = new Composition(0, 0.2, 0.8, 0) };
             double d = 8e7;
