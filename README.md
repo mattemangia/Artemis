@@ -924,7 +924,7 @@ ReadOnlySpan<float> x = world.X;       // also Y, Z, VX.., Temperature, Damage, 
 * **Time step.** `0.3 h / SoundSpeedLimit`, shorter when something moves fast. Stiffness is capped to that wave speed and fracture strains are rescaled accordingly.
 * **Materials.** Over 100 editable presets (`MatterMaterials`); call `RefreshMaterials()` after editing one in use.
 * **Cracks.** `NotchSensitivity` (glass) weakens a particle's remaining bonds after its first break, so cracks run and branch; an unbroken piece is no weaker.
-* **Speed.** On x86 with AVX, elastic bonds are evaluated four at a time (`UseSimd`), rounding aside identically to the scalar path. Intact interior particles keep no contact list. Helper threads are only used above several thousand awake particles.
+* **Speed.** On x86 with AVX, elastic bonds are evaluated four at a time (`UseSimd`), rounding aside identically to the scalar path. Intact interior particles keep no contact list. One helper thread joins for every 1000 awake particles beyond the first 1000, up to the thread limit.
 * **Editing.** `TransformBody` rotates and moves a live body with its damage, plastic flow and joints.
 * **Phases.** Melting, re-solidification, burning with mass accounting.
 * **Joints.** Pins, hinges, springs, torsion springs, motors, ropes; breakable. `SetCollision` turns contacts between two bodies off.

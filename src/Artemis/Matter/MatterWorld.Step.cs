@@ -72,9 +72,10 @@ namespace Artemis.Matter
             return (float)done;
         }
 
-        // Waking a thread only pays when there is enough for it to do.
-        // Below this many per thread a busy machine loses more than a free one gains.
-        private int Helpers => _awakeCount / 4000 - 1;
+        // Waking a thread only pays when there is enough for it to do. The caller never
+        // waits for a thread that has not woken, so a busy machine loses little.
+        private const int ParticlesPerThread = 1000;
+        private int Helpers => _awakeCount / ParticlesPerThread - 1;
 
         private void Step(float dt)
         {

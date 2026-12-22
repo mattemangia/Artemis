@@ -1,3 +1,4 @@
+using System.Reflection;
 using Artemis.Matter;
 using Quaternion = System.Numerics.Quaternion;
 using Vector3 = System.Numerics.Vector3;
@@ -392,5 +393,61 @@ public class MatterStructureTests
         while (w.Time < 0.6f - 1e-4f) w.Advance(0.6f - w.Time, 4000);
         Assert.InRange(w.GetBodyStats(roof).CenterOfMass.Y, start - 0.12f, start + 0.01f);
         Assert.True(posts.Average(p => (float)w.CountFragments(p)) < 4f);
+    }
+
+    // Three dimensions, breaking bonds, a pin, a motor and a torsion spring: the result
+    // may not depend on how many threads share the chunks.
+    [Fact]
+    public void Simulation3D_WithJointsAndFracture_IsIndependentOfThreadCount()
+    {
+        (float[], int) Simulate(int threads)
+        {
+            using var w = new MatterWorld(new MatterWorldSettings { Dimensions = 3, Spacing = 0.04f, SoundSpeedLimit = 150, Threads = threads, Capacity = 40000 });
+            MatterMaterial steel = MatterMaterials.ById("steel_mild");
+            w.AddBody(new BoxShape(1f, 1f, 0.2f), MatterMaterials.ById("brick"), new Vector3(0, 0.52f, 0), Quaternion.Identity, Vector3.Zero);
+            int wheel = w.AddBody(new BoxShape(0.4f, 0.4f, 0.12f), steel, new Vector3(1.2f, 1f, 0), Quaternion.Identity, Vector3.Zero);
+            int arm = w.AddBody(new BoxShape(0.6f, 0.12f, 0.12f), MatterMaterials.ById("oak"), new Vector3(-1.2f, 1f, 0), Quaternion.Identity, Vector3.Zero);
+            w.AddMotor(-1, wheel, new Vector3(1.2f, 1f, 0), Vector3.UnitZ, 8f, 2000f);
+            w.AddPin(-1, arm, new Vector3(-1.45f, 1f, 0));
+            w.AddTorsionSpring(-1, arm, new Vector3(-1.45f, 1f, 0), Vector3.UnitZ, 200f, 20f, -1f);
+            w.AddBody(new SphereShape(0.12f), MatterMaterials.ById("iron"), new Vector3(0, 0.5f, -0.45f), Quaternion.Identity, new Vector3(0, 0, 45));
+            Assert.True(w.AwakeCount > 4000);   // enough for more than one thread
+            int Ends() => Enumerable.Range(0, w.Count).Sum(i => w.Probe(i).Bonds);
+            int bonds = Ends();
+            while (w.Time < 0.02f - 1e-4f) w.Advance(0.02f - w.Time, 4000);
+            return (w.X.ToArray().Concat(w.Y.ToArray()).Concat(w.Z.ToArray()).ToArray(), (bonds - Ends()) / 2);
+        }
+        (float[] one, int brokenOne) = Simulate(1);
+        (float[] four, int brokenFour) = Simulate(4);
+        Assert.True(brokenOne > 100, $"only {brokenOne} bonds broke");
+        Assert.Equal(brokenOne, brokenFour);
+        Assert.Equal(one, four);
+    }
+
+    // The joints turn whole bodies from their totals; the vectorised sums must be
+    // bit for bit those of the plain loop.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void BodyTotals_AreTheSameVectorisedOrNot(int dim)
+    {
+        using var w = new MatterWorld(new MatterWorldSettings { Dimensions = dim, Spacing = 0.04f, SoundSpeedLimit = 150, Capacity = 20000 });
+        int body = w.AddBody(new BoxShape(0.5f, 0.3f, 0.2f), MatterMaterials.ById("oak"), new Vector3(3, 2, dim == 3 ? 1 : 0), Quaternion.Identity, new Vector3(2, -1, 0));
+        w.ApplyImpulse(new Vector3(3.2f, 2.1f, dim == 3 ? 1.05f : 0), 0.1f, new Vector3(1, 3, dim == 3 ? 2 : 0));
+        for (int i = 0; i < 50; i++) w.Advance(1f, 1);
+
+        double[] Totals(bool wide)
+        {
+            w.Settings.UseSimd = wide;
+            const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+            typeof(MatterWorld).GetField("_driven", hidden)!.SetValue(w, 0);
+            object totals = typeof(MatterWorld).GetMethod("Totals", hidden)!.Invoke(w, new object[] { body })!;
+            typeof(MatterWorld).GetField("_driven", hidden)!.SetValue(w, 0);
+            return totals.GetType().GetFields().Where(f => f.FieldType == typeof(double)).Select(f => (double)f.GetValue(totals)!).ToArray();
+        }
+
+        double[] plain = Totals(false), vectorised = Totals(true);
+        Assert.Contains(plain, v => v != 0);
+        Assert.Equal(plain, vectorised);
     }
 }

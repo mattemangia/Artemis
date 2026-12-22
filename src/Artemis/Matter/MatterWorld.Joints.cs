@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+#if NET7_0_OR_GREATER
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+#endif
 using Vector3 = System.Numerics.Vector3;
 
 namespace Artemis.Matter
@@ -223,44 +227,28 @@ namespace Artemis.Matter
             f.Centroid /= f.Mass;
             Vector3 v = momentum / f.Mass;
 
-            if (_dim == 2)
-            {
-                float cos = 0, sin = 0;
-                for (int k = 0; k < p.Index.Length; k++)
-                {
-                    Vector3 r = Position(p.Index[k]) - f.Centroid;
-                    cos += p.Local[k].X * r.X + p.Local[k].Y * r.Y;
-                    sin += p.Local[k].X * r.Y - p.Local[k].Y * r.X;
-                }
-                if (cos * cos + sin * sin > 1e-20f) p.Angle = (float)Math.Atan2(sin, cos);
-                p.Rotation = System.Numerics.Quaternion.CreateFromAxisAngle(Vector3.UnitZ, p.Angle);
-            }
-            else
-            {
-                // Iterative rotation extraction (Mueller et al. 2016).
-                for (int iteration = 0; iteration < 4; iteration++)
-                {
-                    Vector3 torque = Vector3.Zero;
-                    float scale = 1e-20f;
-                    for (int k = 0; k < p.Index.Length; k++)
-                    {
-                        Vector3 r = Position(p.Index[k]) - f.Centroid;
-                        Vector3 q = Vector3.Transform(p.Local[k], p.Rotation);
-                        torque += Vector3.Cross(q, r);
-                        scale += Vector3.Dot(q, r);
-                    }
-                    Vector3 w = torque / Math.Abs(scale);
-                    float angle = w.Length();
-                    if (angle < 1e-6f) break;
-                    p.Rotation = System.Numerics.Quaternion.Normalize(System.Numerics.Quaternion.CreateFromAxisAngle(w / angle, angle) * p.Rotation);
-                }
-            }
-
+            // One pass over the patch: the covariance of rest and current offsets (for
+            // the rotation), the inertia tensor and the spin.
+            float cos = 0, sin = 0;
+            Vector3 ax = Vector3.Zero, ay = Vector3.Zero, az = Vector3.Zero;
             float xx = 0, yy = 0, zz = 0, xy = 0, xz = 0, yz = 0;
             Vector3 spin = Vector3.Zero;
-            foreach (int i in p.Index)
+            for (int k = 0; k < p.Index.Length; k++)
             {
+                int i = p.Index[k];
                 Vector3 r = Position(i) - f.Centroid;
+                Vector3 local = p.Local[k];
+                if (_dim == 2)
+                {
+                    cos += local.X * r.X + local.Y * r.Y;
+                    sin += local.X * r.Y - local.Y * r.X;
+                }
+                else
+                {
+                    ax += r * local.X;
+                    ay += r * local.Y;
+                    az += r * local.Z;
+                }
                 float m = _mass[i];
                 xx += m * (r.Y * r.Y + r.Z * r.Z);
                 yy += m * (r.X * r.X + r.Z * r.Z);
@@ -270,6 +258,30 @@ namespace Artemis.Matter
                 yz -= m * r.Y * r.Z;
                 spin += Vector3.Cross(r, (Velocity(i) - v) * m);
             }
+
+            if (_dim == 2)
+            {
+                if (cos * cos + sin * sin > 1e-20f) p.Angle = (float)Math.Atan2(sin, cos);
+                p.Rotation = System.Numerics.Quaternion.CreateFromAxisAngle(Vector3.UnitZ, p.Angle);
+            }
+            else
+            {
+                // Iterative rotation extraction (Mueller et al. 2016): each iteration
+                // compares the columns of the rotation with those of the covariance.
+                for (int iteration = 0; iteration < 4; iteration++)
+                {
+                    Vector3 rx = Vector3.Transform(Vector3.UnitX, p.Rotation);
+                    Vector3 ry = Vector3.Transform(Vector3.UnitY, p.Rotation);
+                    Vector3 rz = Vector3.Transform(Vector3.UnitZ, p.Rotation);
+                    Vector3 torque = Vector3.Cross(rx, ax) + Vector3.Cross(ry, ay) + Vector3.Cross(rz, az);
+                    float scale = Vector3.Dot(rx, ax) + Vector3.Dot(ry, ay) + Vector3.Dot(rz, az);
+                    Vector3 w = torque / Math.Abs(scale + 1e-20f);
+                    float angle = w.Length();
+                    if (!(angle >= 1e-6f)) break;
+                    p.Rotation = System.Numerics.Quaternion.Normalize(System.Numerics.Quaternion.CreateFromAxisAngle(w / angle, angle) * p.Rotation);
+                }
+            }
+
             // Regularise thin patches (a rope is a line).
             float floor = f.Mass * _h * _h * 0.1f;
             xx += floor; yy += floor; zz += floor;
@@ -446,10 +458,19 @@ namespace Artemis.Matter
             t.Turned = false;
             t.Mass = t.SX = t.SY = t.SZ = t.XX = t.YY = t.ZZ = t.XY = t.XZ = t.YZ = 0;
             t.PX = t.PY = t.PZ = t.LX = t.LY = t.LZ = t.WX = t.WY = t.WZ = t.CX = t.CY = t.CZ = 0;
+#if NET7_0_OR_GREATER
+            if (Avx2.IsSupported && Settings.UseSimd) { SumBodyWide(t); return t; }
+#endif
+            SumBody(t);
+            return t;
+        }
+
+        private void SumBody(Turning t)
+        {
             bool first = true;
-            foreach (int i in _bodies[body].Particles)
+            foreach (int i in _bodies[t.Body].Particles)
             {
-                if (_body[i] != body || !IsAwake(_state[i])) continue;
+                if (_body[i] != t.Body || !IsAwake(_state[i])) continue;
                 ref Node n = ref _node[i];
                 if (first) { t.OX = n.X; t.OY = n.Y; t.OZ = n.Z; first = false; }
                 double m = _mass[i], x = n.X - t.OX, y = n.Y - t.OY, z = n.Z - t.OZ;
@@ -461,8 +482,52 @@ namespace Artemis.Matter
                 t.PX += m * vx; t.PY += m * vy; t.PZ += m * vz;
                 t.LX += m * (y * vz - z * vy); t.LY += m * (z * vx - x * vz); t.LZ += m * (x * vy - y * vx);
             }
-            return t;
         }
+
+#if NET7_0_OR_GREATER
+        // The same sums with one particle's three components per register: the same
+        // operations in the same order, so the results are bit for bit those of SumBody.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        private void SumBodyWide(Turning t)
+        {
+            var particles = _bodies[t.Body].Particles;
+            var node = _node;
+            Vector256<double> xyz = Vector256.Create(-1L, -1L, -1L, 0L).AsDouble();
+            Vector256<double> origin = default, s = default, square = default, cross = default, momentum = default, angular = default;
+            double mass = 0;
+            bool first = true;
+            for (int k = 0; k < particles.Count; k++)
+            {
+                int i = particles[k];
+                if (_body[i] != t.Body || !IsAwake(_state[i])) continue;
+                ref Node n = ref node[i];
+                Vector256<double> position = Avx.And(Vector256.LoadUnsafe(ref n.X), xyz);
+                if (first) { origin = position; t.OX = n.X; t.OY = n.Y; t.OZ = n.Z; first = false; }
+                double m = _mass[i];
+                Vector256<double> mm = Vector256.Create(m);
+                Vector256<double> r = Avx.Subtract(position, origin);
+                Vector256<double> v = Avx.ConvertToVector256Double(Vector128.LoadUnsafe(ref n.VX));
+                Vector256<double> mr = Avx.Multiply(mm, r);
+                mass += m;
+                s = Avx.Add(s, mr);
+                square = Avx.Add(square, Avx.Multiply(mr, r));
+                // (xy, xz, yz)
+                cross = Avx.Add(cross, Avx.Multiply(Avx2.Permute4x64(mr, 0xD0), Avx2.Permute4x64(r, 0xE9)));
+                momentum = Avx.Add(momentum, Avx.Multiply(mm, v));
+                // r x v
+                Vector256<double> turn = Avx.Subtract(
+                    Avx.Multiply(Avx2.Permute4x64(r, 0xC9), Avx2.Permute4x64(v, 0xD2)),
+                    Avx.Multiply(Avx2.Permute4x64(r, 0xD2), Avx2.Permute4x64(v, 0xC9)));
+                angular = Avx.Add(angular, Avx.Multiply(mm, turn));
+            }
+            t.Mass = mass;
+            t.SX = s.GetElement(0); t.SY = s.GetElement(1); t.SZ = s.GetElement(2);
+            t.XX = square.GetElement(0); t.YY = square.GetElement(1); t.ZZ = square.GetElement(2);
+            t.XY = cross.GetElement(0); t.XZ = cross.GetElement(1); t.YZ = cross.GetElement(2);
+            t.PX = momentum.GetElement(0); t.PY = momentum.GetElement(1); t.PZ = momentum.GetElement(2);
+            t.LX = angular.GetElement(0); t.LY = angular.GetElement(1); t.LZ = angular.GetElement(2);
+        }
+#endif
 
         // Moment of inertia and angular speed about an axis through the pivot,
         // including the turns already asked for.
