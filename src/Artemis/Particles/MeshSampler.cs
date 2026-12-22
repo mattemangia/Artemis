@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Numerics;
+using Artemis.Matter.Meshes;
 
 namespace Artemis.Particles
 {
@@ -21,21 +21,29 @@ namespace Artemis.Particles
         public int TriangleCount => Indices.Count / 3;
 
         /// <summary>
-        /// Axis-aligned bounds of the vertices.
+        /// Problems met while loading or sampling the mesh: rejected faces, unusable
+        /// triangles, parts thinner than the sampling distance.
+        /// </summary>
+        public List<string> Warnings { get; } = new();
+
+        /// <summary>
+        /// Axis-aligned bounds of the vertices used by triangles (all vertices when there
+        /// are none). Non-finite and absurdly large coordinates are ignored.
         /// </summary>
         public (Vector3 Min, Vector3 Max) GetBounds()
         {
-            if (Vertices.Count == 0)
-                return (Vector3.Zero, Vector3.Zero);
-
-            var min = Vertices[0];
-            var max = Vertices[0];
-            foreach (var v in Vertices)
+            var min = new Vector3(float.MaxValue);
+            var max = new Vector3(float.MinValue);
+            int count = Indices.Count > 0 ? Indices.Count : Vertices.Count;
+            for (int i = 0; i < count; i++)
             {
-                min = Vector3.Min(min, v);
-                max = Vector3.Max(max, v);
+                int v = Indices.Count > 0 ? Indices[i] : i;
+                if (v < 0 || v >= Vertices.Count || !MeshTopology.Usable(Vertices[v]))
+                    continue;
+                min = Vector3.Min(min, Vertices[v]);
+                max = Vector3.Max(max, Vertices[v]);
             }
-            return (min, max);
+            return min.X > max.X ? (Vector3.Zero, Vector3.Zero) : (min, max);
         }
 
         /// <summary>
@@ -49,9 +57,12 @@ namespace Artemis.Particles
         }
 
         /// <summary>
-        /// Loads the geometry of a Wavefront OBJ file. Only <c>v</c> and <c>f</c>
-        /// records are read; polygons are split into triangle fans.
+        /// Loads the geometry of a Wavefront OBJ file. Only the geometry is kept;
+        /// polygons are split into triangles (concave ones by ear clipping) and faces
+        /// with invalid vertex indices are dropped and listed in <see cref="Warnings"/>.
+        /// Use <see cref="MeshImporter"/> to also get groups, materials and colours.
         /// </summary>
+        /// <exception cref="FormatException">A number cannot be read; the message gives the line.</exception>
         public static TriangleMesh LoadObj(string path)
         {
             using var reader = new StreamReader(path);
@@ -72,57 +83,13 @@ namespace Artemis.Particles
         /// </summary>
         public static TriangleMesh ParseObj(TextReader reader)
         {
+            var model = new ImportedMesh { Format = "obj" };
+            var unlimited = new MeshImportOptions { MaxVertices = int.MaxValue, MaxTriangles = int.MaxValue };
+            ObjReader.Parse(reader, model, unlimited, keepVertices: true);
             var mesh = new TriangleMesh();
-            var face = new List<int>(8);
-            var separators = new[] { ' ', '\t' };
-
-            string? line;
-            while ((line = reader.ReadLine()) != null)
-            {
-                if (line.Length < 2)
-                    continue;
-
-                if (line[0] == 'v' && (line[1] == ' ' || line[1] == '\t'))
-                {
-                    var parts = line.Split(separators, StringSplitOptions.RemoveEmptyEntries);
-                    if (parts.Length >= 4)
-                    {
-                        mesh.Vertices.Add(new Vector3(
-                            float.Parse(parts[1], CultureInfo.InvariantCulture),
-                            float.Parse(parts[2], CultureInfo.InvariantCulture),
-                            float.Parse(parts[3], CultureInfo.InvariantCulture)));
-                    }
-                }
-                else if (line[0] == 'f' && (line[1] == ' ' || line[1] == '\t'))
-                {
-                    var parts = line.Split(separators, StringSplitOptions.RemoveEmptyEntries);
-                    face.Clear();
-                    for (int i = 1; i < parts.Length; i++)
-                    {
-                        // "v", "v/vt", "v//vn" or "v/vt/vn"; indices are 1-based and
-                        // negative ones count back from the last vertex read so far.
-                        string token = parts[i];
-                        int slash = token.IndexOf('/');
-                        if (slash >= 0)
-                            token = token.Substring(0, slash);
-
-                        if (!int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index) || index == 0)
-                            continue;
-
-                        index = index > 0 ? index - 1 : mesh.Vertices.Count + index;
-                        if (index >= 0 && index < mesh.Vertices.Count)
-                            face.Add(index);
-                    }
-
-                    for (int i = 2; i < face.Count; i++)
-                    {
-                        mesh.Indices.Add(face[0]);
-                        mesh.Indices.Add(face[i - 1]);
-                        mesh.Indices.Add(face[i]);
-                    }
-                }
-            }
-
+            mesh.Vertices.AddRange(model.Positions);
+            mesh.Indices.AddRange(model.Indices);
+            mesh.Warnings.AddRange(model.Warnings);
             return mesh;
         }
 
@@ -224,125 +191,105 @@ namespace Artemis.Particles
     public static class MeshSampler
     {
         /// <summary>
-        /// Fills the volume enclosed by a closed mesh with points on a regular grid.
+        /// Fills the volume enclosed by a mesh with points on a regular grid.
         /// <para>
-        /// For every grid column a ray is cast through the mesh and the points between
-        /// alternate surface crossings are kept (even-odd rule), so concave shapes and
-        /// meshes with cavities are handled. The mesh should be watertight; open
-        /// meshes give streaks, use <see cref="SampleSurface"/> for those.
+        /// Rays are cast along all three axes and each point is judged by majority, using
+        /// the winding number (overlapping parts stay full, inner shells stay hollow,
+        /// inverted parts are corrected) backed by parity, so small holes and wrongly
+        /// oriented faces are tolerated. Large open surfaces enclose nothing: use
+        /// <see cref="SampleSurface"/> for those. Features thinner than the spacing are
+        /// reported in <see cref="TriangleMesh.Warnings"/>.
         /// </para>
         /// </summary>
         /// <param name="mesh">The mesh to fill.</param>
         /// <param name="spacing">Distance between neighbouring points (one particle diameter).</param>
         /// <param name="maxPoints">Stop after this many points.</param>
-        public static List<Vector3> FillVolume(TriangleMesh mesh, float spacing, int maxPoints = int.MaxValue)
+        /// <exception cref="ArgumentException">The spacing is too small for the size of the mesh.</exception>
+        public static List<Vector3> FillVolume(TriangleMesh mesh, float spacing, int maxPoints = int.MaxValue) =>
+            FillVolume(mesh, spacing, maxPoints, keepThinSheets: false);
+
+        /// <summary>
+        /// Like <see cref="FillVolume(TriangleMesh, float, int)"/>; with
+        /// <paramref name="keepThinSheets"/>, pieces thinner than the spacing are kept as a
+        /// layer of points along their surface instead of vanishing.
+        /// </summary>
+        public static List<Vector3> FillVolume(TriangleMesh mesh, float spacing, int maxPoints, bool keepThinSheets)
         {
             if (mesh == null) throw new ArgumentNullException(nameof(mesh));
-            if (!(spacing > 0)) throw new ArgumentOutOfRangeException(nameof(spacing));
+            if (!(spacing > 0) || float.IsInfinity(spacing)) throw new ArgumentOutOfRangeException(nameof(spacing));
 
             var points = new List<Vector3>();
-            if (mesh.TriangleCount == 0)
+            var clean = MeshTopology.Build(mesh.Vertices, mesh.Indices);
+            if (clean.Defects.InvalidTriangles > 0)
+                Warn(mesh, $"{clean.Defects.InvalidTriangles} triangles with invalid vertices ignored.");
+            if (clean.Count == 0 || maxPoints <= 0)
                 return points;
 
-            var (min, max) = mesh.GetBounds();
+            Vector3 size = clean.Max - clean.Min;
+            double cx = Math.Max(1, Math.Ceiling(size.X / (double)spacing));
+            double cy = Math.Max(1, Math.Ceiling(size.Y / (double)spacing));
+            double cz = Math.Max(1, Math.Ceiling(size.Z / (double)spacing));
+            if (cx * cy * cz > SampleGrid.MaxCells)
+                throw new ArgumentException(
+                    $"A spacing of {spacing} needs {cx * cy * cz:E1} grid cells for this mesh (limit {SampleGrid.MaxCells:E0}): use a larger spacing.",
+                    nameof(spacing));
 
-            // Sample rays run along X through the centres of the (y, z) cells. A tiny
-            // irrational-looking offset keeps them from passing exactly through the
-            // vertices and edges of axis-aligned models, where a crossing could be
-            // counted twice or not at all.
-            float originY = min.Y + spacing * 0.5f + spacing * 0.00037f;
-            float originZ = min.Z + spacing * 0.5f + spacing * 0.00061f;
-            float originX = min.X + spacing * 0.5f;
+            var grid = new SampleGrid(clean.Min + new Vector3(spacing * 0.5f), spacing, (int)cx, (int)cy, (int)cz);
+            bool[] inside = MeshRaster.Inside(clean.Vertices, clean.Triangles, grid);
 
-            int ny = Math.Max(1, (int)Math.Ceiling((max.Y - min.Y) / spacing));
-            int nz = Math.Max(1, (int)Math.Ceiling((max.Z - min.Z) / spacing));
-            int nx = Math.Max(1, (int)Math.Ceiling((max.X - min.X) / spacing));
-
-            // Triangles bucketed by the columns their (y, z) bounds cover.
-            var columns = new List<int>?[ny * nz];
-            var vertices = mesh.Vertices;
-            var indices = mesh.Indices;
-
-            for (int t = 0; t < indices.Count; t += 3)
-            {
-                var a = vertices[indices[t]];
-                var b = vertices[indices[t + 1]];
-                var c = vertices[indices[t + 2]];
-
-                int y0 = Math.Max(0, (int)Math.Floor((Math.Min(a.Y, Math.Min(b.Y, c.Y)) - originY) / spacing));
-                int y1 = Math.Min(ny - 1, (int)Math.Ceiling((Math.Max(a.Y, Math.Max(b.Y, c.Y)) - originY) / spacing));
-                int z0 = Math.Max(0, (int)Math.Floor((Math.Min(a.Z, Math.Min(b.Z, c.Z)) - originZ) / spacing));
-                int z1 = Math.Min(nz - 1, (int)Math.Ceiling((Math.Max(a.Z, Math.Max(b.Z, c.Z)) - originZ) / spacing));
-
-                for (int z = z0; z <= z1; z++)
+            // Pieces whose mean thickness is below the spacing may fall between the samples.
+            var thin = new bool[clean.Defects.Components];
+            int pieces = 0;
+            for (int c = 0; c < thin.Length; c++)
+                if (2 * Math.Abs(clean.ComponentVolume[c]) < spacing * clean.ComponentArea[c])
                 {
-                    for (int y = y0; y <= y1; y++)
-                        (columns[z * ny + y] ??= new List<int>(4)).Add(t);
+                    thin[c] = true;
+                    pieces++;
                 }
-            }
+            if (pieces > 0 && keepThinSheets)
+                AddSurfaceCells(clean, thin, grid, inside);
 
-            var crossings = new List<float>(16);
-
-            for (int z = 0; z < nz; z++)
-            {
-                float rayZ = originZ + z * spacing;
-                for (int y = 0; y < ny; y++)
-                {
-                    var bucket = columns[z * ny + y];
-                    if (bucket == null)
-                        continue;
-
-                    float rayY = originY + y * spacing;
-                    crossings.Clear();
-
-                    foreach (int t in bucket)
+            for (int z = 0; z < grid.Nz; z++)
+                for (int y = 0; y < grid.Ny; y++)
+                    for (int x = 0; x < grid.Nx; x++)
                     {
-                        if (RayCrossing(vertices[indices[t]], vertices[indices[t + 1]], vertices[indices[t + 2]],
-                                rayY, rayZ, out float x))
-                            crossings.Add(x);
+                        if (!inside[grid.Index(x, y, z)]) continue;
+                        points.Add(grid.Point(x, y, z));
+                        if (points.Count >= maxPoints) return points;
                     }
 
-                    if (crossings.Count < 2)
-                        continue;
-
-                    crossings.Sort();
-
-                    for (int i = 0; i + 1 < crossings.Count; i += 2)
-                    {
-                        int from = Math.Max(0, (int)Math.Ceiling((crossings[i] - originX) / spacing));
-                        int to = Math.Min(nx - 1, (int)Math.Floor((crossings[i + 1] - originX) / spacing));
-                        for (int x = from; x <= to; x++)
-                        {
-                            points.Add(new Vector3(originX + x * spacing, rayY, rayZ));
-                            if (points.Count >= maxPoints)
-                                return points;
-                        }
-                    }
-                }
-            }
-
+            if (pieces > 0 && !keepThinSheets)
+                Warn(mesh, $"{pieces} pieces thinner than the spacing may be missing; keep them as surface layers or use a smaller spacing.");
+            else if (points.Count == 0)
+                Warn(mesh, "The mesh encloses no volume at this spacing.");
             return points;
         }
 
-        /// <summary>
-        /// Where the line through (y, z) parallel to the X axis crosses a triangle.
-        /// </summary>
-        private static bool RayCrossing(Vector3 a, Vector3 b, Vector3 c, float y, float z, out float x)
+        private static void Warn(TriangleMesh mesh, string text)
         {
-            x = 0;
+            if (!mesh.Warnings.Contains(text)) mesh.Warnings.Add(text);
+        }
 
-            // Barycentric coordinates of (y, z) in the triangle projected on the YZ plane.
-            double d = (double)(b.Y - a.Y) * (c.Z - a.Z) - (double)(c.Y - a.Y) * (b.Z - a.Z);
-            if (Math.Abs(d) < 1e-20)
-                return false; // triangle is edge-on to the ray
-
-            double u = ((double)(y - a.Y) * (c.Z - a.Z) - (double)(c.Y - a.Y) * (z - a.Z)) / d;
-            double v = ((double)(b.Y - a.Y) * (z - a.Z) - (double)(y - a.Y) * (b.Z - a.Z)) / d;
-            if (u < 0 || v < 0 || u + v > 1)
-                return false;
-
-            x = (float)(a.X + u * (b.X - a.X) + v * (c.X - a.X));
-            return true;
+        private static void AddSurfaceCells(MeshTopology clean, bool[] thin, in SampleGrid grid, bool[] inside)
+        {
+            for (int t = 0; t < clean.Count; t++)
+            {
+                if (!thin[clean.Component[t]]) continue;
+                Vector3 a = clean.Vertices[clean.Triangles[3 * t]];
+                Vector3 b = clean.Vertices[clean.Triangles[3 * t + 1]];
+                Vector3 c = clean.Vertices[clean.Triangles[3 * t + 2]];
+                float longest = Math.Max((b - a).Length(), Math.Max((c - a).Length(), (c - b).Length()));
+                int steps = Math.Max(1, (int)Math.Min(8192, Math.Ceiling(longest / (grid.Step * 0.5f))));
+                for (int i = 0; i <= steps; i++)
+                    for (int j = 0; i + j <= steps; j++)
+                    {
+                        Vector3 p = a + (b - a) * ((float)i / steps) + (c - a) * ((float)j / steps) - grid.Origin;
+                        int x = Math.Max(0, Math.Min(grid.Nx - 1, (int)Math.Floor(p.X / grid.Step + 0.5f)));
+                        int y = Math.Max(0, Math.Min(grid.Ny - 1, (int)Math.Floor(p.Y / grid.Step + 0.5f)));
+                        int z = Math.Max(0, Math.Min(grid.Nz - 1, (int)Math.Floor(p.Z / grid.Step + 0.5f)));
+                        inside[grid.Index(x, y, z)] = true;
+                    }
+            }
         }
 
         /// <summary>
@@ -353,9 +300,13 @@ namespace Artemis.Particles
         public static List<Vector3> SampleSurface(TriangleMesh mesh, float spacing, int maxPoints = int.MaxValue)
         {
             if (mesh == null) throw new ArgumentNullException(nameof(mesh));
-            if (!(spacing > 0)) throw new ArgumentOutOfRangeException(nameof(spacing));
+            if (!(spacing > 0) || float.IsInfinity(spacing)) throw new ArgumentOutOfRangeException(nameof(spacing));
 
             var points = new List<Vector3>();
+            var (low, high) = mesh.GetBounds();
+            float farthest = Math.Max(Vector3.Abs(low).Length(), Vector3.Abs(high).Length());
+            if (farthest / spacing > 5e8f || (high - low).Length() / spacing > 5e7f)
+                throw new ArgumentException("The spacing is too small for the size of the mesh.", nameof(spacing));
             var occupied = new HashSet<(int, int, int)>();
             float inv = 1f / spacing;
             var vertices = mesh.Vertices;
@@ -363,9 +314,14 @@ namespace Artemis.Particles
 
             for (int t = 0; t < indices.Count; t += 3)
             {
-                var a = vertices[indices[t]];
-                var b = vertices[indices[t + 1]];
-                var c = vertices[indices[t + 2]];
+                int i0 = indices[t], i1 = indices[t + 1], i2 = indices[t + 2];
+                if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= vertices.Count || i1 >= vertices.Count || i2 >= vertices.Count)
+                    continue;
+                var a = vertices[i0];
+                var b = vertices[i1];
+                var c = vertices[i2];
+                if (!MeshTopology.Usable(a) || !MeshTopology.Usable(b) || !MeshTopology.Usable(c))
+                    continue;
 
                 float longest = Math.Max((b - a).Length(), Math.Max((c - a).Length(), (c - b).Length()));
                 int steps = Math.Max(1, (int)Math.Ceiling(longest / (spacing * 0.5f)));

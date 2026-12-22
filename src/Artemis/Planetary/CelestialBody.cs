@@ -173,7 +173,8 @@ namespace Artemis.Planetary
         public bool IsCluster { get; internal set; }
         internal bool TidalContact;
         internal Vector3D Recoil;
-        internal double RecoilMass;
+        /// <summary>Mass this black hole or neutron star has swallowed, kg (part of <see cref="Mass"/>).</summary>
+        public double AccretedMass { get; internal set; }
 
         // Stars.
         /// <summary>Life stage of a star.</summary>
@@ -280,7 +281,7 @@ namespace Artemis.Planetary
                 CoreTemperature = CoreTemperature, Albedo = Albedo, Greenhouse = Greenhouse, MagneticField = MagneticField,
                 Color = Color, Color2 = Color2, AtmosphereColor = AtmosphereColor, RingRadius = RingRadius,
                 Primary = Primary, TidalDisruption = TidalDisruption, Stage = Stage, Age = Age, Luminosity = Luminosity,
-                Irradiance = Irradiance, State = State, SurfaceModel = SurfaceModel, InitialVolatiles = InitialVolatiles,
+                Irradiance = Irradiance, State = State, AccretedMass = AccretedMass, SurfaceModel = SurfaceModel, InitialVolatiles = InitialVolatiles,
             };
             foreach (var c in Craters) b.Craters.Add(c.Clone());
             return b;

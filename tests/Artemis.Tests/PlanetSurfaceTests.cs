@@ -225,6 +225,25 @@ public class PlanetSurfaceTests
     }
 
     [Fact]
+    public void LargeImpactBoilsTheOceanInsteadOfMeltingIt()
+    {
+        using var s = Earth();
+        var before = s.Ledger();
+        // 100 km rock at 20 km/s.
+        s.ApplyImpact(Vector3.UnitX, 2.9e26, 5e4, 2800);
+        Log("after impact", s);
+        var after = s.Ledger();
+        Assert.Equal(before.TotalWater, after.TotalWater, before.TotalWater * 1e-6);
+        // 10 % of the energy as heat can boil off no more than a few tens of metres.
+        Assert.InRange((after.Vapour - before.Vapour) / s.SurfaceArea, 5e3, 5e4);
+        for (int k = 0; k < s.Width * s.Height; k++)
+            if (s.Water[k] > 100) Assert.InRange(s.SurfaceTemperature(k), 200, 650);
+        Run(s, 86400, 30);
+        Assert.True(AllFinite(s));
+        Assert.Equal(before.TotalWater, s.Ledger().TotalWater - s.Ledger().WaterOutgassed, before.TotalWater * 1e-5);
+    }
+
+    [Fact]
     public void GiantImpactMeltsTheSurfaceWhichThenCools()
     {
         using var s = Earth();

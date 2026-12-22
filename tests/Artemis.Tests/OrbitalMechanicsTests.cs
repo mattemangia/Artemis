@@ -74,4 +74,41 @@ public class OrbitalMechanicsTests
         Assert.InRange(maxR, 13.999e6, 14.001e6);
         Assert.InRange(satellite.Position.Magnitude, 7.0e6, 7.001e6); // back at periapsis after one period
     }
+
+    [Theory]
+    [InlineData(0.0, 0.0)]      // circular, equatorial
+    [InlineData(0.0, 0.9)]      // circular, inclined
+    [InlineData(0.3, 0.0)]      // eccentric, equatorial: periapsis direction must survive
+    [InlineData(0.3, 1.2)]      // eccentric, inclined: the node lies on the XY plane
+    [InlineData(0.2, Math.PI)]  // retrograde
+    public void Elements_keep_the_current_state_of_any_orbit(double eccentricity, double inclination)
+    {
+        var (system, earth, satellite) = Setup(nBody: false);
+        // A state a good way past periapsis, built in the orbital plane and then tilted.
+        const double a = 9.0e6, nu = 2.0, periapsisAngle = 0.7, nodeAngle = 1.1;
+        double p = a * (1 - eccentricity * eccentricity);
+        double radius = p / (1 + eccentricity * Math.Cos(nu));
+        double speed = Math.Sqrt(earth.Mu / p);
+        Vector3D Turn(double x, double y)
+        {
+            double cw = Math.Cos(periapsisAngle), sw = Math.Sin(periapsisAngle);
+            (x, y) = (cw * x - sw * y, sw * x + cw * y);
+            double z = y * Math.Sin(inclination);
+            y *= Math.Cos(inclination);
+            double co = Math.Cos(nodeAngle), so = Math.Sin(nodeAngle);
+            return new Vector3D(co * x - so * y, so * x + co * y, z);
+        }
+        satellite.Position = Turn(radius * Math.Cos(nu), radius * Math.Sin(nu));
+        satellite.Velocity = Turn(-speed * Math.Sin(nu), speed * (eccentricity + Math.Cos(nu)));
+        satellite.Parent = earth;
+        var position = satellite.Position;
+        var velocity = satellite.Velocity;
+
+        var elements = system.CalculateOrbitalElements(satellite, earth);
+        system.Update(1e-6);
+
+        Assert.Equal(inclination, elements.Inclination, 6);
+        Assert.True((satellite.Position - position).Magnitude < 10, "position moved");
+        Assert.True((satellite.Velocity - velocity).Magnitude < 0.01, "velocity changed");
+    }
 }

@@ -50,22 +50,68 @@ namespace Artemis.Planetary
         private readonly int[] _hist = new int[1 << RadixBits];
         private Node[] _nodes = new Node[64];
         private int _nodeCount;
-        private int[] _groups = new int[64];
+        private Group[] _groups = new Group[64];
+
+        private struct Group
+        {
+            public int Start, Count;
+            public float MinX, MinY, MinZ, MaxX, MaxY, MaxZ;
+        }
 
         /// <summary>Range of sorted particles belonging to a walk group.</summary>
         public void GetGroup(int group, out int start, out int count)
         {
-            ref var n = ref _nodes[_groups[group]];
-            start = n.Start;
-            count = n.Count;
+            start = _groups[group].Start;
+            count = _groups[group].Count;
         }
 
         /// <summary>Axis aligned bounds of a walk group.</summary>
         public void GetGroupBounds(int group, out Vector3 min, out Vector3 max)
         {
-            ref var n = ref _nodes[_groups[group]];
-            min = new Vector3(n.MinX, n.MinY, n.MinZ);
-            max = new Vector3(n.MaxX, n.MaxY, n.MaxZ);
+            ref var g = ref _groups[group];
+            min = new Vector3(g.MinX, g.MinY, g.MinZ);
+            max = new Vector3(g.MaxX, g.MaxY, g.MaxZ);
+        }
+
+        // Consecutive small sibling nodes share one walk, so groups stay near GroupSize
+        // whatever the particle count.
+        private void AddToGroup(int node, ref int open)
+        {
+            ref var n = ref _nodes[node];
+            if (open >= 0 && _groups[open].Count + n.Count <= GroupSize)
+            {
+                ref var g = ref _groups[open];
+                g.Count += n.Count;
+                g.MinX = Math.Min(g.MinX, n.MinX); g.MaxX = Math.Max(g.MaxX, n.MaxX);
+                g.MinY = Math.Min(g.MinY, n.MinY); g.MaxY = Math.Max(g.MaxY, n.MaxY);
+                g.MinZ = Math.Min(g.MinZ, n.MinZ); g.MaxZ = Math.Max(g.MaxZ, n.MaxZ);
+                return;
+            }
+            if (GroupCount == _groups.Length) Array.Resize(ref _groups, _groups.Length * 2);
+            open = GroupCount++;
+            _groups[open] = new Group
+            {
+                Start = n.Start, Count = n.Count, MinX = n.MinX, MinY = n.MinY, MinZ = n.MinZ,
+                MaxX = n.MaxX, MaxY = n.MaxY, MaxZ = n.MaxZ,
+            };
+        }
+
+        private void BuildGroups(int node)
+        {
+            var n = _nodes[node];
+            if (n.Count <= GroupSize || n.ChildCount == 0)
+            {
+                int single = -1;
+                AddToGroup(node, ref single);
+                return;
+            }
+            int open = -1;
+            for (int c = 0; c < n.ChildCount; c++)
+            {
+                int child = n.FirstChild + c;
+                if (_nodes[child].Count <= GroupSize) AddToGroup(child, ref open);
+                else { BuildGroups(child); open = -1; }
+            }
         }
 
         /// <summary>Builds the tree over the first <paramref name="count"/> particles.</summary>
@@ -114,7 +160,8 @@ namespace Artemis.Planetary
             for (int s = count; s < count + Vector<float>.Count; s++) SX[s] = SY[s] = SZ[s] = SM[s] = 0;
 
             _nodeCount = 1;
-            BuildNode(0, 0, count, 3 * (Bits - 1), false);
+            BuildNode(0, 0, count, 3 * (Bits - 1));
+            BuildGroups(0);
         }
 
         private static long Spread(int value)
@@ -150,19 +197,12 @@ namespace Artemis.Planetary
             _keys = keys; _keys2 = keys2; Order = order; _order2 = order2;
         }
 
-        private void BuildNode(int index, int start, int count, int shift, bool inGroup)
+        private void BuildNode(int index, int start, int count, int shift)
         {
             // Skip levels where every particle falls in the same octant.
             while (shift >= 0 && ((_keys[start] ^ _keys[start + count - 1]) >> shift) == 0) shift -= 3;
 
             bool leaf = count <= LeafSize || shift < 0;
-            if (!inGroup && (count <= GroupSize || leaf))
-            {
-                if (GroupCount == _groups.Length) Array.Resize(ref _groups, _groups.Length * 2);
-                _groups[GroupCount++] = index;
-                inGroup = true;
-            }
-
             float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
             float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
             float m = 0, cx = 0, cy = 0, cz = 0;
@@ -201,7 +241,7 @@ namespace Artemis.Planetary
                 _nodeCount += childCount;
                 if (_nodeCount > _nodes.Length) Array.Resize(ref _nodes, Math.Max(_nodeCount, _nodes.Length * 2));
                 for (int c = 0; c < childCount; c++)
-                    BuildNode(firstChild + c, starts[c], starts[c + 1] - starts[c], shift - 3, inGroup);
+                    BuildNode(firstChild + c, starts[c], starts[c + 1] - starts[c], shift - 3);
                 for (int c = 0; c < childCount; c++)
                 {
                     ref var ch = ref _nodes[firstChild + c];
@@ -252,7 +292,7 @@ namespace Artemis.Planetary
         {
             var list = ThreadScratch;
             list.Count = 0;
-            var target = _nodes[_groups[group]];
+            var target = _groups[group];
             float bx = 0.5f * (target.MinX + target.MaxX), by = 0.5f * (target.MinY + target.MaxY), bz = 0.5f * (target.MinZ + target.MaxZ);
             float ex = 0.5f * (target.MaxX - target.MinX), ey = 0.5f * (target.MaxY - target.MinY), ez = 0.5f * (target.MaxZ - target.MinZ);
             float invTheta = 1f / Math.Max(Theta, 0.05f);

@@ -61,6 +61,15 @@ namespace Artemis.Planetary
 
         private readonly List<(Vector3D Position, double Mass, double Radius)> _external = new();
         private double[] _absorbedMass = Array.Empty<double>();
+        private Vector3D[] _tideForce = Array.Empty<Vector3D>(), _tideImpulse = Array.Empty<Vector3D>();
+
+        /// <summary>World impulse an external body's tide gave the particles since the last call, N s.</summary>
+        public Vector3D DrainTidalImpulse(int index)
+        {
+            var j = _tideImpulse[index];
+            _tideImpulse[index] = Vector3D.Zero;
+            return j;
+        }
         private Vector3D[] _absorbedMomentum = Array.Empty<Vector3D>();
 
         /// <summary>
@@ -75,6 +84,8 @@ namespace Artemis.Planetary
             {
                 _absorbedMass = new double[_external.Count];
                 _absorbedMomentum = new Vector3D[_external.Count];
+                _tideForce = new Vector3D[_external.Count];
+                _tideImpulse = new Vector3D[_external.Count];
             }
             _dirty = true;
         }
@@ -113,8 +124,10 @@ namespace Artemis.Planetary
                 var dir = d / dist;
                 double k = gm / (dist * dist * dist);
                 double direct = gm / (dist * dist);
+                double sx = 0, sy = 0, sz = 0;
                 for (int i = 0; i < Count; i++)
                 {
+                    float bx = _ax[i], by = _ay[i], bz = _az[i];
                     double rx = _x[i], ry = _y[i], rz = _z[i];
                     double far = 400 * (rx * rx + ry * ry + rz * rz);
                     if (dist * dist > far)
@@ -133,7 +146,9 @@ namespace Artemis.Planetary
                         _ay[i] += (float)(f * qy - direct * dir.Y);
                         if (Dimensions == 3) _az[i] += (float)(f * qz - direct * dir.Z);
                     }
+                    sx += (double)_m[i] * (_ax[i] - bx); sy += (double)_m[i] * (_ay[i] - by); sz += (double)_m[i] * (_az[i] - bz);
                 }
+                _tideForce[e] = new Vector3D(sx, sy, sz) * (_mu * _vu * _vu / _lu);
             }
             if (_pullStrength != 0)
             {
@@ -148,6 +163,13 @@ namespace Artemis.Planetary
                     _ax[i] += (float)a.X; _ay[i] += (float)a.Y; _az[i] += (float)a.Z;
                 }
             }
+            // Strong tides also limit the step.
+            if (_external.Count > 0)
+                for (int i = 0; i < Count; i++)
+                {
+                    float a2 = _ax[i] * _ax[i] + _ay[i] * _ay[i] + _az[i] * _az[i];
+                    if (a2 > 0) _dtStable = Math.Min(_dtStable, 0.4f * (float)Math.Sqrt(_sp[i] / Math.Sqrt(a2)));
+                }
         }
 
         private void AbsorbIntoExternal()
@@ -310,7 +332,6 @@ namespace Artemis.Planetary
         {
             var result = new List<Clump>();
             if (Count == 0) return result;
-            _dirty = true;
             EnsureEvaluated();
             if (_parent.Length < Count) _parent = new int[_x.Length];
             for (int i = 0; i < Count; i++) _parent[i] = i;

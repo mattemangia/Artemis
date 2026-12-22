@@ -2295,7 +2295,11 @@ var snapshot = sys.Save(); sys.Restore(snapshot);
 ```
 
 * Leapfrog with adaptive step; moons drift on exact Kepler orbits around their primary and receive perturbation kicks.
-* Belts, rings and debris are particles (`ParticleX/Y/Z`, `ParticleGroup`, `ParticleMass`): attracted, not attracting.
+* Belts, rings and debris are particles (`ParticleX/Y/Z`, `ParticleGroup`, `ParticleMass`): attracted by the
+  bodies; massive ones react on every body that pulls them. Massive debris outside the Roche limit collides and
+  sticks (`DebrisAccretion`), and lumps above `MoonletMass` become moons.
+* Black holes and neutron stars tear bodies apart at the tidal radius and swallow what comes close
+  (`CelestialBody.AccretedMass`, already part of their mass).
 * Small impactors leave craters (Collins et al. 2005 scaling) and eject particles. Comparable bodies become a
   particle cluster inside the running system, feel the tides of the others and settle back into bodies.
   Bodies inside a Roche limit are turned into particles the same way.
@@ -2307,6 +2311,17 @@ var snapshot = sys.Save(); sys.Restore(snapshot);
 * Fast spin flattens a body (`Oblateness`) and sheds its equator beyond `BreakUpPeriod`.
 * A detailed surface model attaches to `CelestialBody.SurfaceModel`, reads `Light`, `CoreHeatFlux`,
   `TidalHeating`, gravity and spin, and writes back through `OverrideSurface`.
+
+### Building particles without stalling
+
+Particle bodies are relaxed on a background task as soon as an encounter is predicted (`PreparationHorizon`)
+and cached by composition, size and particle count. If the collision arrives first, simulated time is held
+(`Advance` returns less than asked, the spheres stay) until they are ready: show `WaitingForPreparation`,
+`PreparationProgress` (`Preparing` is true whenever a build runs). While particles are active,
+`FrameBudgetMilliseconds` (default 10) makes `Advance` return early; it always takes at least one particle
+substep, which costs more than that for large 3D clusters. Set `BlockingPreparation = true` for headless runs
+and tests. `PlanetaryImpactSimulation.Prepare(a, b, particles, dimensions)` does the same for a standalone
+simulation.
 
 ### Particle impacts
 
@@ -2330,11 +2345,11 @@ hydrostatic initial bodies with iron core, mantle, crust, water/ice, gas and ste
 
 * The equation of state is not Tillotson/ANEOS: no phase changes; temperatures after strong shocks are indicative.
 * 2D bodies are discs with 3D (1/r^2) gravity.
-* Debris particles of the system do not attract; a disk left after a cluster settles cannot grow a moon.
-  Keep the cluster longer (`ImpactCluster.MaximumAge`) to watch moonlets form.
+* Debris particles of the system do not attract each other; their accretion is a statistical collision model.
+* Accretion onto black holes has no resolved disc: what passes the capture radius is swallowed.
 * The stand-in body of a cluster is driven by its particles: edits of its mass or radius are overwritten.
 * Climate, stellar evolution, tides and mass transfer are order of magnitude models.
-* Building a body relaxes it first, so a collision with many particles pauses for a moment when it starts.
+* Creating a prepared cluster and its first force evaluation still take a few tens of milliseconds in 3D.
 
 ## Planet surfaces
 
@@ -2430,3 +2445,34 @@ Contributions welcome! Please read our [CONTRIBUTING.md](CONTRIBUTING.md) guidel
 ---
 
 *Artemis Physics Engine - High-performance physics for games and simulations*
+
+## 3D model import (`Artemis.Matter.Meshes`)
+
+`MeshImporter` reads OBJ (groups and materials), STL (ASCII and binary), PLY (ASCII and both
+binary byte orders) and glTF 2.0 / GLB (node transforms, several meshes, embedded or
+neighbouring buffers, base colour). Files are treated as untrusted: every offset and count is
+checked, sizes are limited, references outside the model folder are refused and failures raise
+`MeshImportException`.
+
+```csharp
+ImportedMesh file = MeshImporter.Load("chair.stl");
+ImportedMesh model = file.Transformed(file.GuessUnitScale(), file.GuessUpAxis());
+var volume = MeshVolume.Build(model, new MeshVolumeSettings { Spacing = 0.02f });
+int body = MeshShape.AddBody(world, volume, part => MatterMaterials.ById("oak"),
+    new Vector3(0, 1, 0), Quaternion.Identity, default);
+```
+
+`MeshVolume` voxelises the model at a third of the particle spacing. The inside test casts rays
+along three axes and takes a majority of the winding number and parity, so holes, flipped
+faces, overlapping parts and cavities are handled. Each part keeps its own label (and can have
+its own material); parts are one bonded body where they touch. Also available: shells of a
+given thickness, 2D cross-section or silhouette, and `MeshColors` for vertex, texture and base
+colours (image decoding is supplied by the caller).
+
+What is simplified: details smaller than the particle spacing are lost; sheets and walls
+thinner than two particles are thickened to two (so they weigh more than the real part, see
+`MeshVolume.ThickenedFraction`); a large opening in a single-surface vessel can be judged as
+filled; skins and morph targets are read in their rest pose; compressed glTF (Draco,
+meshopt) and sparse accessors are refused.
+
+`MeshSampler.FillVolume` and `TriangleMesh.ParseObj` use the same core.
