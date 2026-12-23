@@ -423,6 +423,17 @@ namespace Artemis.Matter
             }
         }
 
+        /// <summary>
+        /// Wakes every particle of a body: for whoever is about to drive a joint of a body at rest,
+        /// since a world with nothing awake does not step.
+        /// </summary>
+        public void WakeBody(int body)
+        {
+            if (!ValidBody(body)) return;
+            foreach (int i in _bodies[body].Particles)
+                if (_body[i] == body && (_state[i] & SleepBit) != 0) Wake(i);
+        }
+
         private bool Moving(Patch p)
         {
             foreach (int i in p.Index)
@@ -435,10 +446,16 @@ namespace Artemis.Matter
             MatterJoint joint = data.Joint;
             Vector3 axis = joint.Axis;
             Frame pivot = data.A.Body < 0 ? Solve(data.B) : Solve(data.A);
-            Spin(data.B.Body, pivot.Point, axis, out float inertiaB, out float speedB);
+            bool couple = joint.AboutCentres && joint.Kind == MatterJointKind.Torsion;
+            Vector3 pivotB = couple ? Centre(data.B.Body, pivot.Point) : pivot.Point;
+            Spin(data.B.Body, pivotB, axis, out float inertiaB, out float speedB);
             float inertiaA = 0, speedA = 0;
+            Vector3 pivotA = pivot.Point;
             if (data.A.Body >= 0 && !_bodies[data.A.Body].Anchored)
-                Spin(data.A.Body, pivot.Point, axis, out inertiaA, out speedA);
+            {
+                if (couple) pivotA = Centre(data.A.Body, pivot.Point);
+                Spin(data.A.Body, pivotA, axis, out inertiaA, out speedA);
+            }
             joint.PointA = joint.PointB = pivot.Point;
             if (!(inertiaB > 0)) return;
             float reduced = inertiaA > 0 ? inertiaA * inertiaB / (inertiaA + inertiaB) : inertiaB;
@@ -458,8 +475,17 @@ namespace Artemis.Matter
             }
             joint.Load = Math.Abs(torque);
             if (joint.Load > joint.BreakLoad) { joint.Broken = true; return; }
-            Twist(data.B.Body, pivot.Point, axis, torque * dt / inertiaB);
-            if (inertiaA > 0) Twist(data.A.Body, pivot.Point, axis, -torque * dt / inertiaA);
+            Twist(data.B.Body, pivotB, axis, torque * dt / inertiaB);
+            if (inertiaA > 0) Twist(data.A.Body, pivotA, axis, -torque * dt / inertiaA);
+        }
+
+        // Centre of mass of the awake particles of a body.
+        private Vector3 Centre(int body, Vector3 otherwise)
+        {
+            Turning t = Totals(body);
+            return t.Mass > 0
+                ? new Vector3((float)(t.OX + t.SX / t.Mass), (float)(t.OY + t.SY / t.Mass), (float)(t.OZ + t.SZ / t.Mass))
+                : otherwise;
         }
 
         // Totals of the awake particles of a body about a reference point, and the

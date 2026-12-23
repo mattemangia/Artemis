@@ -268,5 +268,10 @@ namespace Artemis.Matter
         public float Load { get; internal set; }
         /// <summary>Whether it has broken.</summary>
         public bool Broken { get; internal set; }
+        /// <summary>
+        /// A torsion spring that acts as a pure couple, turning each body about its own centre of mass, so
+        /// that it pushes neither: for a servo between bodies that are free to move. Not part of the saved state: whoever drives the joint sets it again.
+        /// </summary>
+        public bool AboutCentres { get; set; }
     }
 }
