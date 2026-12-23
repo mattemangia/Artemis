@@ -500,4 +500,32 @@ public class CollisionDetectorTests
         Assert.Equal(4.0, hit!.Value.Distance, 6);
         Assert.Equal(-1.0, hit.Value.Normal.X, 6);
     }
+
+    [Fact]
+    public void Box_box_detection_allocates_nothing_but_the_returned_manifold()
+    {
+        var half = new Vector3D(0.5, 0.5, 0.5);
+        var floor = RigidBody.CreateStaticBox(new Vector3D(0, 0, 0), half);
+        var resting = RigidBody.CreateBox(new Vector3D(0.1, 0.99, 0.2), half, 1.0);
+        var near = RigidBody.CreateBox(new Vector3D(1.1, 1.1, 0), half, 1.0);
+        near.Rotation = Quaternion.FromAxisAngle(Vector3D.Forward, Math.PI / 4);
+
+        static long Allocated(RigidBody a, RigidBody b, out CollisionInfo last)
+        {
+            last = CollisionDetector.Detect(a, b);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++)
+                last = CollisionDetector.Detect(a, b);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Assert.True(floor.BoundingBox.Intersects(near.BoundingBox));
+        Assert.Equal(0, Allocated(floor, near, out var miss));
+        Assert.False(miss.HasCollision);
+
+        long bytes = Allocated(floor, resting, out var hit);
+        Assert.Equal(4, hit.ContactCount);
+        // Four points of 32 bytes and the array header, once per call.
+        Assert.InRange(bytes, 1, 1000 * 200);
+    }
 }
