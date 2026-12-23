@@ -40,7 +40,7 @@ namespace Artemis.Matter
         /// <summary>The joints of the world, broken ones included until removed.</summary>
         public IReadOnlyList<MatterJoint> Joints => _jointViews;
 
-        private Patch? MakePatch(int body, Vector3 point)
+        private Patch? MakePatch(int body, Vector3 point, bool whole = false)
         {
             if (body < 0) return new Patch { World = point };
             if (!ValidBody(body)) return null;
@@ -50,7 +50,7 @@ namespace Artemis.Matter
             if (candidates.Count == 0) return null;
             candidates.Sort((a, b) => a.d != b.d ? a.d.CompareTo(b.d) : a.i.CompareTo(b.i));
             // A rope end is a single particle; anything else is a small rigid patch.
-            int n = Math.Min(candidates.Count, _bodies[body].Rope ? 1 : _dim == 2 ? 7 : 13);
+            int n = Math.Min(candidates.Count, whole ? candidates.Count : _bodies[body].Rope ? 1 : _dim == 2 ? 7 : 13);
             var patch = new Patch { Body = body, Index = new int[n], Uid = new int[n], Local = new Vector3[n] };
             Vector3 centroid = Vector3.Zero;
             float mass = 0;
@@ -123,9 +123,14 @@ namespace Artemis.Matter
             return first;
         }
 
-        /// <summary>A damped spring between two points; a negative rest length means the current one.</summary>
+        /// <summary>
+        /// A damped spring between two points; a negative rest length means the current one.
+        /// With <paramref name="wholeB"/> it acts on all of body B by weight, as on a rigid body,
+        /// instead of a small patch at the point: a pull at the centre of mass then moves even a
+        /// slender or fragile body without straining it.
+        /// </summary>
         public int AddSpring(int bodyA, Vector3 pointA, int bodyB, Vector3 pointB, float stiffness, float damping,
-            float restLength = -1f, float breakForce = float.PositiveInfinity)
+            float restLength = -1f, float breakForce = float.PositiveInfinity, bool wholeB = false)
         {
             if (_dim == 2) pointA.Z = pointB.Z = 0;
             var joint = new MatterJoint
@@ -133,7 +138,7 @@ namespace Artemis.Matter
                 Kind = MatterJointKind.Spring, Stiffness = Math.Max(0, stiffness), Damping = Math.Max(0, damping),
                 RestLength = restLength >= 0 ? restLength : Vector3.Distance(pointA, pointB), BreakLoad = breakForce,
             };
-            return Register(joint, MakePatch(bodyA, pointA), MakePatch(bodyB, pointB));
+            return Register(joint, MakePatch(bodyA, pointA), MakePatch(bodyB, pointB, wholeB));
         }
 
         /// <summary>

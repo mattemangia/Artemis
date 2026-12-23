@@ -31,7 +31,7 @@ namespace Artemis.Matter
         public const int SolverVersion = 1;
 
         private const uint StateMagic = 0x54534D41;   // "AMST"
-        private const int PatchLimit = 16, JointLimit = 100_000, MaterialLimit = 4096;
+        private const int JointLimit = 100_000, MaterialLimit = 4096;
 
         /// <summary>Writes the whole state of the world. The stream stays open.</summary>
         public void WriteState(Stream stream)
@@ -645,7 +645,7 @@ namespace Artemis.Matter
         private static Patch ReadPatch(BinaryReader r, int particles, int bodies)
         {
             var p = new Patch { Body = r.ReadInt32(), World = ReadVector(r) };
-            int n = ReadCount(r, PatchLimit);
+            int n = ReadCount(r, particles);
             Check(p.Body >= -1 && p.Body < bodies && (p.Body < 0 ? n == 0 : n > 0));
             p.Index = new int[n];
             p.Uid = new int[n];

@@ -160,4 +160,42 @@ public class MatterStateTests
         using (var z = new BrotliStream(packed, CompressionLevel.Optimal, true)) w.WriteState(z);
         Assert.InRange(packed.Length / (double)w.Count, 1, 100);
     }
+
+    /// <summary>A spring on the whole of a slender rod throws it straight and in one piece, also after a reload half way.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void ASpringOnAWholeBodyDoesNotStrainIt(int dim)
+    {
+        MatterWorld Make() => new(new MatterWorldSettings
+        {
+            Dimensions = dim, Spacing = 0.02f, SoundSpeedLimit = 300, Capacity = 4000, AirDensity = 0, Gravity = System.Numerics.Vector3.Zero,
+            BoundsMin = new System.Numerics.Vector3(-50), BoundsMax = new System.Numerics.Vector3(50), SolidBounds = MatterBounds.None,
+        });
+        var world = Make();
+        int rod = world.AddBody(new BoxShape(0.8f, 0.04f, 0.04f), MatterMaterials.ById("oak"), default, System.Numerics.Quaternion.Identity, default);
+        var stats = world.GetBodyStats(rod);
+        const float speed = 60, stretch = 0.5f;
+        int spring = world.AddSpring(-1, stats.CenterOfMass + new System.Numerics.Vector3(stretch, 0, 0), rod, stats.CenterOfMass,
+            stats.Mass * speed * speed / (stretch * stretch), 0, 0, wholeB: true);
+        // A quarter of a swing, with a save and a reload in the middle of it.
+        float quarter = MathF.PI / 2 * stretch / speed;
+        for (int half = 0; half < 2; half++)
+        {
+            float target = quarter * (half + 1) / 2;
+            while (world.Time < target - 1e-6f) world.Advance(target - (float)world.Time, 1000);
+            using var stream = new MemoryStream();
+            world.WriteState(stream);
+            var next = Make();
+            next.ReadState(new MemoryStream(stream.ToArray()));
+            world.Dispose();
+            world = next;
+        }
+        world.RemoveJoint(spring);
+        var after = world.GetBodyStats(rod);
+        Assert.InRange(after.MeanVelocity.X, speed * 0.97f, speed * 1.03f);
+        Assert.Equal(1, world.CountFragments(rod));
+        Assert.InRange(after.Max.X - after.Min.X, (stats.Max.X - stats.Min.X) * 0.995f, (stats.Max.X - stats.Min.X) * 1.005f);
+        world.Dispose();
+    }
 }
