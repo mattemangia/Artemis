@@ -370,7 +370,11 @@ namespace Artemis.Simulation
 
             // 2. Collision detection at the current positions.
             _grid.Build(bodies);
-            NarrowPhase(bodies);
+            _manifoldPool.Reset();
+            var previousPool = CollisionDetector.Pool;
+            CollisionDetector.Pool = PoolManifolds ? _manifoldPool : null;
+            try { NarrowPhase(bodies); }
+            finally { CollisionDetector.Pool = previousPool; }
 
             // 3. Wake sleeping bodies that are being disturbed, then solve contacts.
             _sleep.BuildIslands(bodies, _collisions);
@@ -400,6 +404,15 @@ namespace Artemis.Simulation
 
             OnPostStep?.Invoke(dt);
         }
+
+        private readonly ManifoldPool _manifoldPool = new();
+
+        /// <summary>
+        /// Reuses the contact point arrays of the previous step instead of allocating new
+        /// ones. Only safe when nobody keeps <see cref="CollisionInfo.Contacts"/> past the
+        /// next call to <see cref="Step"/>.
+        /// </summary>
+        public bool PoolManifolds { get; set; }
 
         private IPhysicsBody[] GetBodySnapshot()
         {

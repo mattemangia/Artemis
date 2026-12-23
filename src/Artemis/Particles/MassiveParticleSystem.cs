@@ -637,10 +637,13 @@ namespace Artemis.Particles
         /// Compacts the particle array by removing dead particles.
         /// Call periodically to maintain performance.
         /// </summary>
+        private int[] _compactMap = Array.Empty<int>();
+
         public void Compact()
         {
             int writeIndex = 0;
-            var newIndex = new int[_count];
+            if (_compactMap.Length < _count) _compactMap = new int[_count + _count / 2];
+            var newIndex = _compactMap;
 
             for (int readIndex = 0; readIndex < _count; readIndex++)
             {

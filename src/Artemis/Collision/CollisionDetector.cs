@@ -398,13 +398,23 @@ namespace Artemis.Collision
         /// Keeps at most four manifold points: the deepest one plus the three that
         /// span the largest area around it.
         /// </summary>
+        /// <summary>
+        /// Where manifold arrays come from. Set by a world around its own narrow phase
+        /// (see <see cref="Simulation.PhysicsWorld.PoolManifolds"/>); null means allocate.
+        /// </summary>
+        [ThreadStatic] internal static ManifoldPool? Pool;
+
         private static ManifoldPoint[] ReduceManifold(ReadOnlySpan<ManifoldPoint> points)
         {
             const int max = ContactManifold.MaxContacts;
             if (points.Length <= max)
-                return points.ToArray();
+            {
+                var all = Pool?.Rent(points.Length) ?? new ManifoldPoint[points.Length];
+                points.CopyTo(all);
+                return all;
+            }
 
-            var result = new ManifoldPoint[max];
+            var result = Pool?.Rent(max) ?? new ManifoldPoint[max];
             Span<bool> used = stackalloc bool[points.Length];
             used.Clear();
 
