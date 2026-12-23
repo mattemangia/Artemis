@@ -9,7 +9,7 @@ namespace Artemis.Planetary
     // again at the next step).
     public sealed partial class PlanetarySystem
     {
-        private const int StateVersion = 1;
+        private const int StateVersion = 2;
         private const int MaxBodies = 4000, MaxStateParticles = 2_000_000, MaxClusterParticles = 400_000;
         private const long MaxDraws = 20_000_000;
 
@@ -50,12 +50,20 @@ namespace Artemis.Planetary
             var (a, b2) = _waiting != null ? (_waiting.A, _waiting.B) : _resume;
             w.Int(a == null ? -1 : _bodies.IndexOf(a));
             w.Int(b2 == null ? -1 : _bodies.IndexOf(b2));
+
+            w.Double(AccretionTimeScale); w.Int(MaxMoonlets);
+            for (int i = 0; i < ParticleCount; i++)
+            {
+                var c = _mix[i];
+                w.Double(c.Iron); w.Double(c.Silicate); w.Double(c.Water); w.Double(c.Gas);
+            }
         }
 
         /// <summary>Builds a system from a state written by <see cref="WriteState"/>.</summary>
         public static PlanetarySystem ReadState(StateReader r)
         {
-            if (r.Int(1, int.MaxValue) > StateVersion) throw StateReader.Bad("written by a newer version");
+            int version = r.Int(1, int.MaxValue);
+            if (version > StateVersion) throw StateReader.Bad("written by a newer version");
             var s = new PlanetarySystem();
             s._gravityMultiplier = r.Range(1e-6, 1e6);
             s.Time = r.Double(); s.MaxStep = r.Range(1e-3, 1e12); s.Accuracy = r.Range(1e-4, 10);
@@ -134,6 +142,14 @@ namespace Artemis.Planetary
             int a = r.Int(-1, count - 1), other = r.Int(-1, count - 1);
             // Started again by the next Advance, in the way that caller asks for.
             if (a >= 0) s._resume = (s._bodies[a], other < 0 || other == a ? null : s._bodies[other]);
+            if (version >= 2)
+            {
+                s.AccretionTimeScale = r.Range(0, 1e9); s.MaxMoonlets = r.Int(0, MaxBodies);
+                var mix = r.Doubles(n * 4, 0, 1);
+                for (int i = 0; i < n; i++)
+                    // Not normalised again: it must go on exactly as it was.
+                    s._mix[i] = new Composition { Iron = mix[4 * i], Silicate = mix[4 * i + 1], Water = mix[4 * i + 2], Gas = mix[4 * i + 3] };
+            }
             return s;
         }
 

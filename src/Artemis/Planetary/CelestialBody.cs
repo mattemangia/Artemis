@@ -317,6 +317,8 @@ namespace Artemis.Planetary
         Supernova,
         /// <summary>A star changed life stage.</summary>
         StageChanged,
+        /// <summary>A body that gathered its surroundings has become a planet.</summary>
+        PlanetFormed,
     }
 
     /// <summary>Event raised by a <see cref="PlanetarySystem"/>.</summary>
