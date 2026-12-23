@@ -1,0 +1,163 @@
+using System.IO.Compression;
+using Artemis.Matter;
+using Quaternion = System.Numerics.Quaternion;
+using Vector3 = System.Numerics.Vector3;
+
+namespace Artemis.Tests;
+
+/// <summary>Saving the whole state of a world to bytes and reading it back.</summary>
+public class MatterStateTests
+{
+    private static MatterWorld World(int dim, int capacity = 30000) => new(new MatterWorldSettings
+    {
+        Dimensions = dim, Spacing = 0.05f, SoundSpeedLimit = 150, Capacity = capacity, Threads = 2,
+    });
+
+    private static MatterMaterial M(string id) => MatterMaterials.ById(id);
+
+    private static void Run(MatterWorld w, float seconds)
+    {
+        float target = w.Time + seconds;
+        while (w.Time < target - seconds * 1e-3f) w.Advance(target - w.Time, 2000);
+    }
+
+    // A wall with a charge beside it, sand, water, burning wood, a pinned pendulum, a motor and a rope,
+    // caught while things are still flying and detonating.
+    private static MatterWorld Scene(int dim)
+    {
+        var w = World(dim);
+        float depth = 0.1f;
+        w.AddBody(new BoxShape(0.3f, 0.8f, depth), M("concrete"), new Vector3(0, 0.4f, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddBody(new BoxShape(0.2f, 0.2f, depth), M("tnt"), new Vector3(-0.3f, 0.1f, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddBody(new BoxShape(0.3f, 0.2f, depth), M("sand"), new Vector3(0.6f, 0.1f, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddBody(new BoxShape(0.2f, 0.2f, depth), M("water"), new Vector3(1.1f, 0.3f, 0), Quaternion.Identity, Vector3.Zero);
+        int wood = w.AddBody(new BoxShape(0.2f, 0.2f, depth), M("pine"), new Vector3(1.6f, 0.1f, 0), Quaternion.Identity, Vector3.Zero);
+        w.SetBodyTemperature(wood, 900);
+        int bob = w.AddBody(new BoxShape(0.2f, 0.2f, depth), M("steel_mild"), new Vector3(-1.2f, 1.2f, 0), Quaternion.Identity, Vector3.Zero);
+        Assert.True(w.AddPin(-1, bob, new Vector3(-1.2f, 1.7f, 0)) >= 0);
+        int wheel = w.AddBody(new BoxShape(0.3f, 0.1f, depth), M("oak"), new Vector3(2.3f, 1, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddHinge(-1, wheel, new Vector3(2.3f, 1, 0), Vector3.UnitZ, 0.05f);
+        w.AddMotor(-1, wheel, new Vector3(2.3f, 1, 0), Vector3.UnitZ, 3, 50);
+        w.AddRope(new Vector3(-2, 1.5f, 0), new Vector3(-1.6f, 1.5f, 0), M("steel_mild"));
+        w.SetCollision(bob, wheel, false);
+        Run(w, 0.05f);
+        w.Detonate(new Vector3(-0.3f, 0.1f, 0), 0.05f);
+        Run(w, 0.004f);
+        w.RemoveInRadius(new Vector3(0, 0.75f, 0), 0.08f);
+        Run(w, 0.02f);
+        return w;
+    }
+
+    private static byte[] Write(MatterWorld w)
+    {
+        var stream = new MemoryStream();
+        w.WriteState(stream);
+        return stream.ToArray();
+    }
+
+    private static void Read(MatterWorld w, byte[] data) => w.ReadState(new MemoryStream(data));
+
+    private static void AssertSame(MatterWorld a, MatterWorld b)
+    {
+        Assert.Equal(a.Count, b.Count);
+        Assert.Equal(a.AwakeCount, b.AwakeCount);
+        Assert.Equal(a.Time, b.Time);
+        Assert.Equal(a.X.ToArray(), b.X.ToArray());
+        Assert.Equal(a.Y.ToArray(), b.Y.ToArray());
+        Assert.Equal(a.Z.ToArray(), b.Z.ToArray());
+        Assert.Equal(a.VX.ToArray(), b.VX.ToArray());
+        Assert.Equal(a.VY.ToArray(), b.VY.ToArray());
+        Assert.Equal(a.VZ.ToArray(), b.VZ.ToArray());
+        Assert.Equal(a.Temperature.ToArray(), b.Temperature.ToArray());
+        Assert.Equal(a.Damage.ToArray(), b.Damage.ToArray());
+        Assert.Equal(a.State.ToArray(), b.State.ToArray());
+        Assert.Equal(a.Material.ToArray(), b.Material.ToArray());
+        Assert.Equal(a.Body.ToArray(), b.Body.ToArray());
+        Assert.Equal(a.Uid.ToArray(), b.Uid.ToArray());
+        Assert.Equal(a.TotalMass(), b.TotalMass());
+        Assert.Equal(a.Joints.Select(j => (j.Id, j.Broken, j.Angle, j.Load, j.PointA, j.PointB)),
+            b.Joints.Select(j => (j.Id, j.Broken, j.Angle, j.Load, j.PointA, j.PointB)));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void AReadWorldIsTheSameAndStepsBitForBit(int dim)
+    {
+        using var a = Scene(dim);
+        byte[] saved = Write(a);
+        using var b = World(dim);
+        // Something else was there before, with more slots in use.
+        b.AddBody(new BoxShape(2, 2, dim == 3 ? 0.5f : 0.1f), M("oak"), new Vector3(0, 3, 0), Quaternion.Identity, Vector3.Zero);
+        Read(b, saved);
+        AssertSame(a, b);
+        Assert.Equal(saved, Write(b));
+        Assert.Contains(a.Damage.ToArray(), d => d > 0);
+        for (int step = 0; step < 3; step++)
+        {
+            Run(a, 0.01f);
+            Run(b, 0.01f);
+            AssertSame(a, b);
+        }
+        // Internal state too: bonds, contacts, grid order.
+        Assert.Equal(Write(a), Write(b));
+        // New bodies go to the same slots and behave the same.
+        foreach (var w in new[] { a, b })
+        {
+            w.AddBody(new BoxShape(0.2f, 0.2f, 0.2f), M("oak"), new Vector3(0, 1.4f, 0), Quaternion.Identity, new Vector3(0, -3, 0));
+            Run(w, 0.02f);
+        }
+        Assert.Equal(Write(a), Write(b));
+    }
+
+    [Fact]
+    public void RestoringAnEarlierSnapshotFreesTheLaterSlotsForGood()
+    {
+        using var w = World(2);
+        var box = new BoxShape(0.3f, 0.3f, 0.1f);
+        MatterSnapshot empty = w.Save();
+        Assert.True(w.AddBody(box, M("oak"), new Vector3(0, 0.5f, 0), Quaternion.Identity, Vector3.Zero) >= 0);
+        w.Restore(empty);
+        // The same place again: the particles must be found there.
+        Assert.True(w.AddBody(box, M("oak"), new Vector3(0, 0.5f, 0), Quaternion.Identity, Vector3.Zero) >= 0);
+        Assert.Equal(-1, w.AddBody(box, M("oak"), new Vector3(0, 0.5f, 0), Quaternion.Identity, Vector3.Zero));
+    }
+
+    [Fact]
+    public void DamagedAndForeignDataIsRefusedAndLeavesTheWorldAlone()
+    {
+        using var a = Scene(2);
+        byte[] saved = Write(a);
+        using var b = World(2);
+        b.AddBody(new BoxShape(0.4f, 0.4f, 0.1f), M("oak"), new Vector3(0, 1, 0), Quaternion.Identity, Vector3.Zero);
+        byte[] before = Write(b);
+
+        foreach (int length in new[] { 0, 3, 40, saved.Length / 4, saved.Length / 2, saved.Length - 1 })
+            Assert.Throws<InvalidDataException>(() => Read(b, saved[..length]));
+        using (var other = World(3)) Assert.Throws<InvalidDataException>(() => Read(other, saved));
+        using (var other = World(2, 20000)) Assert.Throws<InvalidDataException>(() => Read(other, saved));
+        Assert.Equal(before, Write(b));
+
+        // Arbitrary damage is either refused or gives a world that still steps.
+        var random = new Random(5);
+        for (int trial = 0; trial < 300; trial++)
+        {
+            var broken = (byte[])saved.Clone();
+            int at = random.Next(8, broken.Length - 4);
+            if (trial % 2 == 0) broken[at] ^= (byte)(1 << random.Next(8));
+            else BitConverter.GetBytes(random.Next(2) == 0 ? int.MaxValue : -1).CopyTo(broken, at);
+            try { Read(b, broken); }
+            catch (InvalidDataException) { continue; }
+            b.Advance(0.002f, 4);
+        }
+    }
+
+    [Fact]
+    public void TheStateIsSmall()
+    {
+        using var w = Scene(3);
+        var packed = new MemoryStream();
+        using (var z = new BrotliStream(packed, CompressionLevel.Optimal, true)) w.WriteState(z);
+        Assert.InRange(packed.Length / (double)w.Count, 1, 100);
+    }
+}
