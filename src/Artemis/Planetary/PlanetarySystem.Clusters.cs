@@ -440,6 +440,8 @@ namespace Artemis.Planetary
                 return;
             }
             var absorb = new bool[clumps.Count];
+            var touching = new bool[clumps.Count];
+            touching[0] = true;
             for (int i = 0; i < clumps.Count; i++)
             {
                 index[i] = -1;
@@ -453,6 +455,7 @@ namespace Artemis.Planetary
                     if (r.Magnitude < contact || (v.MagnitudeSquared / 2 < gm / r.Magnitude && Kepler.Periapsis(gm, r, v) < contact))
                     {
                         absorb[i] = true;
+                        touching[i] = r.Magnitude < contact;
                         continue;
                     }
                 }
@@ -504,6 +507,14 @@ namespace Artemis.Planetary
             main.Velocity = accretedMomentum / total;
             main.Mass = total;
             if (main.Kind != BodyKind.Star) main.Radius *= Math.Pow(total / mainMass, 1.0 / 3.0);
+            sim.Shape(main, of, touching);
+            for (int i = 1; i < clumps.Count; i++)
+            {
+                if (index[i] < 0) continue;
+                var alone = new bool[clumps.Count];
+                alone[i] = true;
+                sim.Shape(bodies[index[i]], of, alone);
+            }
 
             int at = _bodies.IndexOf(proxy);
             RehostParticles(proxy, proxy, true);

@@ -478,6 +478,43 @@ namespace Artemis.Planetary
 
         internal CelestialBody BodyFromClump(Clump c) => ToBody(c);
 
+        /// <summary>
+        /// Gives a small solid body the shape of the matter it is made from: the particles whose clump
+        /// (<paramref name="of"/>, from <see cref="FindClumps"/>) is marked in <paramref name="mine"/>.
+        /// Position and spin of the body must be final.
+        /// </summary>
+        internal void Shape(CelestialBody body, int[] of, bool[] mine)
+        {
+            body.Outline = null;
+            if (body.Radius >= BodyOutline.LargestRadius || body.Kind == BodyKind.Star || body.Composition.Gas > 0.5) return;
+            var members = new List<int>();
+            var centre = Vector3D.Zero;
+            double mass = 0;
+            for (int i = 0; i < Count; i++)
+            {
+                if (!mine[of[i]]) continue;
+                members.Add(i);
+                GetParticleState(i, out var x, out _, out double m, out _);
+                centre += (x - body.Position) * m;
+                mass += m;
+            }
+            if (members.Count < 12) return;
+            centre /= mass;
+            // Matter that fell in from afar moves the centre of mass a little; if a lot, the shape is that of the lump alone.
+            if (centre.Magnitude < 0.2 * body.Radius) centre = Vector3D.Zero;
+            var points = new Vector3D[members.Count];
+            var volumes = new double[members.Count];
+            double cell = Math.Pow(_lu, Dimensions);
+            for (int n = 0; n < points.Length; n++)
+            {
+                int i = members[n];
+                GetParticleState(i, out var x, out _, out _, out _);
+                points[n] = BodyOutline.ToBodyFrame(body, x - body.Position - centre);
+                volumes[n] = _v0[i] / Math.Max(_eta[i], 1) * cell;
+            }
+            body.Outline = BodyOutline.FromMatter(points, volumes, Dimensions);
+        }
+
         internal void GetParticleState(int i, out Vector3D position, out Vector3D velocity, out double mass, out PlanetLayer layer)
         {
             position = Origin + new Vector3D(_x[i], _y[i], _z[i]) * _lu;

@@ -760,6 +760,7 @@ namespace Artemis.Planetary
             target.SurfaceTemperature = main.SurfaceTemperature;
             target.CoreTemperature = main.CoreTemperature;
             target.Craters.Clear();
+            target.Outline = null;
             RehostParticles(target, target, false);
             for (int i = 1; i < remnants.Count; i++) Add(remnants[i].Clone());
         }
