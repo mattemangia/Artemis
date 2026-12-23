@@ -1224,6 +1224,32 @@ world.OnCollision += (info) =>
 };
 ```
 
+The Voronoi, Shatter and Splinter patterns cut the body into its true Voronoi cells: `FractureResult.Shapes[i]` is the exact shape of `Fragments[i]`, relative to the centre of its box.
+
+### Exact Voronoi Cells
+
+`ConvexPolyhedron` is a convex solid that planes can cut; `VoronoiFracturer` breaks one into cells that fill it with no gaps or overlaps and know their neighbours. No physics world is needed, so it also works for pre-fractured models.
+
+```csharp
+var wall = ConvexPolyhedron.Box(new Vector3D(-2, 0, -0.1), new Vector3D(2, 3, 0.1));
+var random = new Random(7);
+
+// Small pieces where the shot lands, large ones elsewhere.
+var seeds = VoronoiFracturer.ImpactSeeds(wall, new Vector3D(0.5, 1.5, 0.1), 40, random.NextDouble, focus: 0.7);
+
+foreach (var cell in VoronoiFracturer.Fracture(wall, seeds))
+{
+    double mass = 2300 * cell.Shape.Volume;
+    foreach (var face in cell.Shape.Faces)
+    {
+        int neighbour = VoronoiFracturer.NeighbourOf(face); // -1: part of the original surface
+        // face.Indices, face.Normal and cell.Shape.Vertices are ready for a mesh.
+    }
+}
+```
+
+Pass `stretch` to `Fracture` and `SpreadSeeds` for splinters: `new Vector3D(0.15, 1, 1)` makes the pieces long on X. Only `+ - * /` and square roots are used, so equal seeds give equal bits on every machine.
+
 ### Erodible Bodies
 
 ```csharp
@@ -1997,6 +2023,7 @@ for (int step = 0; step < 240; step++)
 | `Accelerator2D` | Particle collider |
 | `ModifierSystem` | Environmental modifiers |
 | `FractureSystem` | Destruction and debris |
+| `ConvexPolyhedron` / `VoronoiFracturer` | Exact convex cuts and Voronoi pieces |
 | `RayTracingSystem` | Path-traced rendering |
 | `BallisticsSystem` | Trajectory simulation |
 | `OrbitalMechanics` | N-body and Kepler orbits |

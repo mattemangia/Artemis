@@ -79,6 +79,12 @@ namespace Artemis.Destruction
         /// <summary>List of fragment bodies created.</summary>
         public List<RigidBody> Fragments { get; } = new();
 
+        /// <summary>
+        /// Exact shape of each fragment, in the same order as <see cref="Fragments"/> and relative to the centre of its
+        /// box, for drawing. Filled by the Voronoi, Shatter and Splinter patterns; empty for the others.
+        /// </summary>
+        public List<ConvexPolyhedron> Shapes { get; } = new();
+
         /// <summary>Debris particles created.</summary>
         public List<Particle> Debris { get; } = new();
 
@@ -316,42 +322,47 @@ namespace Artemis.Destruction
         private void GenerateVoronoiFragments(RigidBody body, Vector3D impactPoint, FractureConfig config, FractureResult result)
         {
             int pieceCount = _random.Next(config.MinPieces, config.MaxPieces + 1);
-            var halfExtents = body.HalfExtents;
-            double totalVolume = halfExtents.X * halfExtents.Y * halfExtents.Z * 8;
+            var solid = SolidOf(body);
+            var impact = body.Transform.InverseTransformPoint(impactPoint);
+            AddCells(body, solid, VoronoiFracturer.ImpactSeeds(solid, impact, pieceCount, _random.NextDouble, 0.45), null, config, result);
+        }
 
-            // Generate Voronoi seed points
-            var seeds = new List<Vector3D>();
-            seeds.Add(body.Transform.InverseTransformPoint(impactPoint)); // Impact point is always a seed
+        /// <summary>The body as a convex solid in its own coordinates.</summary>
+        private static ConvexPolyhedron SolidOf(RigidBody body)
+        {
+            var h = body.HalfExtents;
+            if (body.ShapeType == CollisionShapeType.Sphere) h = Vector3D.One * body.Radius;
+            // Shapes other than boxes may have no box of their own.
+            double least = Math.Max(1e-4, 0.01 * Math.Max(h.X, Math.Max(h.Y, h.Z)));
+            h = new Vector3D(Math.Max(least, h.X), Math.Max(least, h.Y), Math.Max(least, h.Z));
+            var solid = ConvexPolyhedron.Box(-h, h);
+            if (body.ShapeType != CollisionShapeType.Sphere) return solid;
+            // A sphere: the box with its corners and edges planed off.
+            for (int x = -1; x <= 1; x++)
+                for (int y = -1; y <= 1; y++)
+                    for (int z = -1; z <= 1; z++)
+                        if (Math.Abs(x) + Math.Abs(y) + Math.Abs(z) > 1)
+                            solid = solid.Clip(new Vector3D(x, y, z).Normalized, body.Radius, 6) ?? solid;
+            return solid;
+        }
 
-            for (int i = 1; i < pieceCount; i++)
+        /// <summary>Breaks the solid around the seeds; each piece takes its share of the mass.</summary>
+        private static void AddCells(RigidBody body, ConvexPolyhedron solid, List<Vector3D> seeds, Vector3D? stretch, FractureConfig config, FractureResult result)
+        {
+            var size = solid.Max - solid.Min;
+            foreach (var cell in VoronoiFracturer.Fracture(solid, seeds, stretch))
             {
-                var localSeed = new Vector3D(
-                    (_random.NextDouble() * 2 - 1) * halfExtents.X,
-                    (_random.NextDouble() * 2 - 1) * halfExtents.Y,
-                    (_random.NextDouble() * 2 - 1) * halfExtents.Z
-                );
-                seeds.Add(localSeed);
-            }
-
-            // Create fragments (simplified - actual Voronoi would be more complex)
-            double massPerFragment = body.Mass / pieceCount;
-            double sizeScale = Math.Pow(1.0 / pieceCount, 1.0 / 3.0);
-
-            for (int i = 0; i < pieceCount; i++)
-            {
-                var worldPos = body.Transform.TransformPoint(seeds[i]);
-                var fragmentSize = halfExtents * sizeScale * (0.5 + _random.NextDouble() * 0.5);
-
-                // Ensure minimum size
-                fragmentSize = new Vector3D(
-                    Math.Max(fragmentSize.X, halfExtents.X * config.MinFragmentSize),
-                    Math.Max(fragmentSize.Y, halfExtents.Y * config.MinFragmentSize),
-                    Math.Max(fragmentSize.Z, halfExtents.Z * config.MinFragmentSize)
-                );
-
-                var fragment = RigidBody.CreateBox(worldPos, fragmentSize, massPerFragment, body.Material);
+                var shape = cell.Shape;
+                var centre = (shape.Min + shape.Max) * 0.5;
+                var half = (shape.Max - shape.Min) * 0.5;
+                half = new Vector3D(
+                    Math.Max(half.X, size.X * 0.5 * config.MinFragmentSize),
+                    Math.Max(half.Y, size.Y * 0.5 * config.MinFragmentSize),
+                    Math.Max(half.Z, size.Z * 0.5 * config.MinFragmentSize));
+                var fragment = RigidBody.CreateBox(body.Transform.TransformPoint(centre), half, body.Mass * shape.Volume / solid.Volume, body.Material);
                 fragment.Rotation = body.Rotation;
                 result.Fragments.Add(fragment);
+                result.Shapes.Add(shape.Transformed(Vector3D.One, -centre));
             }
         }
 
@@ -450,73 +461,22 @@ namespace Artemis.Destruction
 
         private void GenerateShatterFragments(RigidBody body, Vector3D impactPoint, FractureConfig config, FractureResult result)
         {
-            // Glass-like shatter - many small pieces near impact, larger pieces away
-            int pieceCount = config.MaxPieces * 2; // More pieces for shatter
-            var halfExtents = body.HalfExtents;
-            var localImpact = body.Transform.InverseTransformPoint(impactPoint);
-            double maxDist = halfExtents.Magnitude;
-
-            for (int i = 0; i < pieceCount; i++)
-            {
-                var localOffset = new Vector3D(
-                    (_random.NextDouble() * 2 - 1) * halfExtents.X,
-                    (_random.NextDouble() * 2 - 1) * halfExtents.Y,
-                    (_random.NextDouble() * 2 - 1) * halfExtents.Z
-                );
-
-                double distFromImpact = (localOffset - localImpact).Magnitude / maxDist;
-
-                // Size based on distance from impact (smaller near impact)
-                double sizeMultiplier = 0.1 + distFromImpact * 0.4;
-                var fragmentSize = halfExtents * sizeMultiplier * config.MinFragmentSize * 3;
-
-                double massPerFragment = body.Mass / pieceCount;
-
-                var fragmentPos = body.Position + body.Transform.TransformDirection(localOffset);
-                var fragment = RigidBody.CreateBox(fragmentPos, fragmentSize, massPerFragment, body.Material);
-                fragment.Rotation = body.Rotation;
-                result.Fragments.Add(fragment);
-            }
+            // Glass-like: many small shards near the impact, larger ones away from it.
+            int pieceCount = config.MaxPieces * 2;
+            var solid = SolidOf(body);
+            var impact = body.Transform.InverseTransformPoint(impactPoint);
+            AddCells(body, solid, VoronoiFracturer.ImpactSeeds(solid, impact, pieceCount, _random.NextDouble, 0.85), null, config, result);
         }
 
         private void GenerateSplinterFragments(RigidBody body, Vector3D impactPoint, Vector3D impactDir, FractureConfig config, FractureResult result)
         {
-            // Wood-like splintering - elongated pieces along grain direction
+            // Wood-like: long pieces along the grain, which runs on the longest side.
             int pieceCount = _random.Next(config.MinPieces, config.MaxPieces + 1);
-            var halfExtents = body.HalfExtents;
-            double massPerFragment = body.Mass / pieceCount;
-
-            // Determine grain direction (longest axis)
-            Vector3D grainDir;
-            if (halfExtents.Y > halfExtents.X && halfExtents.Y > halfExtents.Z)
-                grainDir = Vector3D.Up;
-            else if (halfExtents.X > halfExtents.Z)
-                grainDir = Vector3D.Right;
-            else
-                grainDir = Vector3D.Forward;
-
-            grainDir = body.Transform.TransformDirection(grainDir);
-
-            for (int i = 0; i < pieceCount; i++)
-            {
-                var localOffset = new Vector3D(
-                    (_random.NextDouble() * 2 - 1) * halfExtents.X,
-                    (_random.NextDouble() * 2 - 1) * halfExtents.Y,
-                    (_random.NextDouble() * 2 - 1) * halfExtents.Z
-                );
-
-                // Elongated along grain
-                var fragmentSize = new Vector3D(
-                    halfExtents.X * config.MinFragmentSize * (1 + _random.NextDouble()),
-                    halfExtents.Y * (0.3 + _random.NextDouble() * 0.5),
-                    halfExtents.Z * config.MinFragmentSize * (1 + _random.NextDouble())
-                );
-
-                var fragmentPos = body.Position + body.Transform.TransformDirection(localOffset);
-                var fragment = RigidBody.CreateBox(fragmentPos, fragmentSize, massPerFragment, body.Material);
-                fragment.Rotation = body.Rotation;
-                result.Fragments.Add(fragment);
-            }
+            var solid = SolidOf(body);
+            var size = solid.Max - solid.Min;
+            double longest = Math.Max(size.X, Math.Max(size.Y, size.Z));
+            var grain = size.Y == longest ? new Vector3D(1, 0.12, 1) : size.X == longest ? new Vector3D(0.12, 1, 1) : new Vector3D(1, 1, 0.12);
+            AddCells(body, solid, VoronoiFracturer.SpreadSeeds(solid, pieceCount, _random.NextDouble, grain), grain, config, result);
         }
 
         private void GenerateBrickFragments(RigidBody body, FractureConfig config, FractureResult result)
