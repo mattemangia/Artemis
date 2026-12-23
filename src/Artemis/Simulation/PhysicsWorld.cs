@@ -20,6 +20,7 @@ namespace Artemis.Simulation
         #region Fields
 
         private readonly List<IPhysicsBody> _bodies;
+        private readonly HashSet<IPhysicsBody> _bodySet = new();
         private readonly List<IForce> _globalForces;
         private readonly List<ParticleSystem> _particleSystems;
         private readonly List<CollisionInfo> _collisions;
@@ -228,7 +229,7 @@ namespace Artemis.Simulation
             _bodiesLock.EnterWriteLock();
             try
             {
-                if (!_bodies.Contains(body))
+                if (_bodySet.Add(body))
                 {
                     _bodies.Add(body);
                     _bodySnapshot = null;
@@ -246,9 +247,12 @@ namespace Artemis.Simulation
             _bodiesLock.EnterWriteLock();
             try
             {
-                removed = _bodies.Remove(body);
+                removed = _bodySet.Remove(body);
                 if (removed)
+                {
+                    _bodies.Remove(body);
                     _bodySnapshot = null;
+                }
             }
             finally { _bodiesLock.ExitWriteLock(); }
 
@@ -278,6 +282,7 @@ namespace Artemis.Simulation
             try
             {
                 _bodies.Clear();
+                _bodySet.Clear();
                 _bodySnapshot = null;
             }
             finally { _bodiesLock.ExitWriteLock(); }

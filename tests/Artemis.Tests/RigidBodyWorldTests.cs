@@ -289,6 +289,27 @@ public class RigidBodyWorldTests
         Assert.InRange(platform.Position.Y, 0.999, 1.001);
         Assert.True(ball.Position.Y > 1.3, "ball fell through the kinematic platform");
     }
+
+    [Fact]
+    public void Adding_a_body_twice_keeps_one_copy_and_it_can_be_added_again_after_removal()
+    {
+        var world = new PhysicsWorld();
+        var a = RigidBody.CreateSphere(new Vector3D(0, 0, 0), 0.5, 1.0);
+        var b = RigidBody.CreateSphere(new Vector3D(5, 0, 0), 0.5, 1.0);
+        world.AddBody(a);
+        world.AddBody(b);
+        world.AddBody(a);
+        Assert.Equal(new IPhysicsBody[] { a, b }, world.Bodies);
+
+        Assert.True(world.RemoveBody(a));
+        Assert.False(world.RemoveBody(a));
+        world.AddBody(a);
+        Assert.Equal(new IPhysicsBody[] { b, a }, world.Bodies);
+
+        world.ClearBodies();
+        world.AddBody(a);
+        Assert.Single(world.Bodies);
+    }
 }
 
 public class RigidBodyPropertyTests

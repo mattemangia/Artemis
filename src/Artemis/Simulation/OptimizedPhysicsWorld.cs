@@ -39,6 +39,7 @@ namespace Artemis.Simulation
 
         private readonly List<IPhysicsBody> _bodies;
         private readonly List<IPhysicsBody> _dynamicBodies;
+        private readonly HashSet<IPhysicsBody> _bodySet = new();
         private readonly List<IForce> _globalForces;
         private readonly List<ParticleSystem> _particleSystems;
         private readonly List<CollisionInfo> _collisions;
@@ -214,7 +215,7 @@ namespace Artemis.Simulation
         /// </summary>
         public void AddBody(IPhysicsBody body)
         {
-            if (!_bodies.Contains(body))
+            if (_bodySet.Add(body))
             {
                 _bodies.Add(body);
                 _spatialHashDirty = true;
@@ -231,7 +232,7 @@ namespace Artemis.Simulation
         public bool RemoveBody(IPhysicsBody body)
         {
             _dynamicBodies.Remove(body);
-            bool removed = _bodies.Remove(body);
+            bool removed = _bodySet.Remove(body) && _bodies.Remove(body);
             _spatialHashDirty = true;
             _islandsDirty = true;
 
@@ -262,6 +263,7 @@ namespace Artemis.Simulation
         public void ClearBodies()
         {
             _bodies.Clear();
+            _bodySet.Clear();
             _dynamicBodies.Clear();
             _spatialHash.Clear();
             _spatialHashDirty = true;
