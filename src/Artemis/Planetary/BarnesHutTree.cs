@@ -178,7 +178,7 @@ namespace Artemis.Planetary
             return v;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        [MethodImpl(Lanes.Optimized)]
         private void Sort(int count)
         {
             long[] keys = _keys, keys2 = _keys2;
@@ -201,7 +201,7 @@ namespace Artemis.Planetary
             _keys = keys; _keys2 = keys2; Order = order; _order2 = order2;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        [MethodImpl(Lanes.Optimized)]
         private void BuildNode(int index, int start, int count, int shift)
         {
             // Skip levels where every particle falls in the same octant.
@@ -309,7 +309,7 @@ namespace Artemis.Planetary
         /// Gravity on the particles of one group, written in sorted order. The potential is per
         /// unit mass. <paramref name="softening"/> is the Plummer length.
         /// </summary>
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        [MethodImpl(Lanes.Optimized)]
         public void GroupGravity(int group, float g, float softening, float[] ax, float[] ay, float[] az, float[]? potential)
         {
             var list = ThreadScratch;
@@ -388,7 +388,7 @@ namespace Artemis.Planetary
         }
 
         /// <summary>Collects the sorted indices and positions of all particles inside the box.</summary>
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        [MethodImpl(Lanes.Optimized)]
         internal void QueryBox(Vector3 min, Vector3 max, Scratch list)
         {
             list.Count = 0;

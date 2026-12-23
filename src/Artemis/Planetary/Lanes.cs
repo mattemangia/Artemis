@@ -10,6 +10,9 @@ namespace Artemis.Planetary
     /// <summary>Vector operations with a direct NEON form where the general one costs a division or a root.</summary>
     internal static class Lanes
     {
+        /// <summary>AggressiveOptimization, which .NET Standard 2.1 has no name for (and ignores).</summary>
+        public const MethodImplOptions Optimized = (MethodImplOptions)512;
+
         /// <summary>1/sqrt(x) for positive x, to within a few units of the last place.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector<float> InverseRoot(Vector<float> x)

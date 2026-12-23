@@ -416,7 +416,7 @@ namespace Artemis.Planetary
         }
 
         // Particles near enough to a group to touch any of it, followed by lanes far away from everything.
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        [MethodImpl(Lanes.Optimized)]
         private BarnesHutTree.Scratch Candidates(int group, int start, int count, int columns)
         {
             _tree.GetGroupBounds(group, out var min, out var max);
@@ -434,7 +434,7 @@ namespace Artemis.Planetary
         }
 
         // Needed at full speed from the first step of the first collision.
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        [MethodImpl(Lanes.Optimized)]
         private void DensityGroup(int group)
         {
             _tree.GroupGravity(group, _g, _softening, _sax, _say, _saz, _sphi);
@@ -522,7 +522,7 @@ namespace Artemis.Planetary
             return (float)Math.Pow(x, gamma);
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        [MethodImpl(Lanes.Optimized)]
         private void ForceGroup(int group)
         {
             _tree.GetGroup(group, out int start, out int count);
