@@ -170,6 +170,13 @@ namespace Artemis.Matter
         public ReadOnlySpan<ushort> Material => new ReadOnlySpan<ushort>(_mat, 0, _count);
         /// <summary>Body id of every particle.</summary>
         public ReadOnlySpan<int> Body => new ReadOnlySpan<int>(_body, 0, _count);
+        /// <summary>
+        /// Number given to each particle when it is made. It tells a particle from the one that
+        /// later reuses its slot.
+        /// </summary>
+        public ReadOnlySpan<int> Uid => new ReadOnlySpan<int>(_uid, 0, _count);
+        /// <summary>Whether two particle slots hold a bond that is not broken.</summary>
+        public bool AreBonded(int i, int j) => (uint)i < (uint)_count && (uint)j < (uint)_count && Bonded(i, j);
         /// <summary><see cref="MatterState"/> bits.</summary>
         public ReadOnlySpan<byte> State => new ReadOnlySpan<byte>(_state, 0, _count);
 
