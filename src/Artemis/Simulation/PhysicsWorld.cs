@@ -29,7 +29,6 @@ namespace Artemis.Simulation
         // Broad phase
         private readonly BroadPhaseGrid _grid = new();
         private CollisionInfo[] _narrowPhaseResults = new CollisionInfo[64];
-        private const int ParallelThreshold = 256;
 
         // Contact solving and sleeping
         private readonly ContactSolver _solver = new();
@@ -136,6 +135,14 @@ namespace Artemis.Simulation
             get => _sleep.SleepTimeThreshold;
             set => _sleep.SleepTimeThreshold = value;
         }
+
+        /// <summary>
+        /// Number of bodies (when integrating) or candidate pairs (in the narrow phase)
+        /// from which the work is spread over the thread pool. Raise it, for example to
+        /// <see cref="int.MaxValue"/>, to keep a step on the calling thread when other
+        /// work competes for the cores. The results are the same either way.
+        /// </summary>
+        public int ParallelThreshold { get; set; } = 256;
 
         /// <summary>
         /// Edge length of the broad-phase grid cells. Should be in the order of the

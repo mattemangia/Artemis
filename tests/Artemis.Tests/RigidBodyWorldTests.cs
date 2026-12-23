@@ -351,6 +351,29 @@ public class RigidBodyWorldTests
         Assert.False(left.IsSleeping);
         Assert.False(right.IsSleeping);
     }
+
+    [Fact]
+    public void Parallel_threshold_changes_the_threading_but_not_the_result()
+    {
+        static Vector3D[] Drop(int? threshold)
+        {
+            var world = new PhysicsWorld();
+            if (threshold is int value)
+                world.ParallelThreshold = value;
+            world.CreateGround();
+            var boxes = Enumerable.Range(0, 300).Select(i => RigidBody.CreateBox(
+                new Vector3D(i % 10 * 0.9, 0.5 + i / 100 * 1.05, i / 10 % 10 * 0.9), new Vector3D(0.5, 0.5, 0.5), 1.0)).ToArray();
+            foreach (var box in boxes)
+                world.AddBody(box);
+            Run(world, 1);
+            return boxes.Select(b => b.Position).ToArray();
+        }
+
+        Assert.Equal(256, new PhysicsWorld().ParallelThreshold);
+        var serial = Drop(int.MaxValue);
+        Assert.Equal(serial, Drop(null));
+        Assert.Equal(serial, Drop(1));
+    }
 }
 
 public class RigidBodyPropertyTests
