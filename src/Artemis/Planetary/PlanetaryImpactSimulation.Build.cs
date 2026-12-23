@@ -259,6 +259,7 @@ namespace Artemis.Planetary
             for (int k = 0; k < steps; k++)
             {
                 job?.Tick();
+                if (job is { Urgent: true }) _parallel.MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2);
                 EnsureEvaluated();
                 StepInternal(_dtStable);
                 for (int i = 0; i < Count; i++) { _vx[i] *= 0.92f; _vy[i] *= 0.92f; _vz[i] *= 0.92f; _u[i] = 0; _du[i] = 0; }

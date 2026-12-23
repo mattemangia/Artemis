@@ -336,12 +336,16 @@ namespace Artemis.Planetary
             if (_parent.Length < Count) _parent = new int[_x.Length];
             for (int i = 0; i < Count; i++) _parent[i] = i;
             var order = _tree.Order;
-            for (int s = 0; s < Count; s++)
+            for (int group = 0; group < _tree.GroupCount; group++)
             {
-                int i = order[s];
-                for (int k = 0; k < _nbCount[s]; k++)
+                _tree.GetGroup(group, out int start, out int count);
+                // The links are shorter than the reach of the kernel, so these are all that can matter.
+                var near = Candidates(group, start, count, 0);
+                for (int s = start; s < start + count; s++)
+                for (int k = 0; k < near.Count; k++)
                 {
-                    int j = order[_nb[s * MaxNeighbours + k]];
+                    if (near.Index[k] <= s) continue;
+                    int i = order[s], j = order[near.Index[k]];
                     float dx = _x[i] - _x[j], dy = _y[i] - _y[j], dz = _z[i] - _z[j];
                     float link = 0.75f * (_sp[i] + _sp[j]);
                     if (dx * dx + dy * dy + dz * dz > link * link) continue;

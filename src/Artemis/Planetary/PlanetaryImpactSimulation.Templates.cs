@@ -29,6 +29,8 @@ namespace Artemis.Planetary
         internal BodyTemplate[] Templates = null!;
         internal double[] Masses = null!, Radii = null!;
         internal int[] Counts = null!;
+        private readonly long _started = System.Diagnostics.Stopwatch.GetTimestamp();
+        private volatile bool _urgent;
 
         internal ImpactPreparation(int bodies, int totalSteps)
         {
@@ -41,6 +43,24 @@ namespace Artemis.Planetary
 
         /// <summary>Fraction done, 0..1.</summary>
         public float Progress => IsReady ? 1 : Math.Min(0.99f, Volatile.Read(ref _done[0]) / (float)_total);
+
+        /// <summary>
+        /// Set when the simulation has nothing left to do but wait for this: the build may then use the cores
+        /// that the simulation leaves idle.
+        /// </summary>
+        internal bool Urgent { get => _urgent; set => _urgent = value; }
+
+        /// <summary>Wall seconds the rest of the build should take at the pace so far.</summary>
+        public double Remaining
+        {
+            get
+            {
+                if (IsReady) return 0;
+                double spent = (System.Diagnostics.Stopwatch.GetTimestamp() - _started) / (double)System.Diagnostics.Stopwatch.Frequency;
+                float done = Progress;
+                return done < 0.05f ? Math.Max(0.5, spent) : spent * (1 - done) / done;
+            }
+        }
 
         /// <summary>Blocks until ready; rethrows a build failure.</summary>
         public void Wait() => Work.GetAwaiter().GetResult();
@@ -100,7 +120,7 @@ namespace Artemis.Planetary
             // Background builds must not touch the thread pool. Even from a dedicated thread, every
             // Parallel.For waits for the helpers it queued, and those wait behind the loops of the running
             // simulation, so a busy machine would starve the build while simulated time is held for it.
-            // Hence one dedicated thread per body, each working serially.
+            // Hence one dedicated thread per body, each working serially until the simulation itself stops to wait.
             void Build(int i) =>
                 job.Templates[i] = GetTemplate(copies[i], counts[i], dimensions, steps, referenceSpeed, background ? 1 : -1, job);
             if (background)

@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Numerics;
 using System.Threading.Tasks;
 
@@ -19,6 +20,8 @@ namespace Artemis.Planetary
         {
             public float MinX, MinY, MinZ, MaxX, MaxY, MaxZ;
             public float Cx, Cy, Cz, Mass, Size;
+            /// <summary>Distance of the centre of mass from the middle of the box.</summary>
+            public float Offset;
             public int Start, Count, FirstChild, ChildCount;
         }
 
@@ -175,6 +178,7 @@ namespace Artemis.Planetary
             return v;
         }
 
+        [MethodImpl(Lanes.Optimized)]
         private void Sort(int count)
         {
             long[] keys = _keys, keys2 = _keys2;
@@ -197,6 +201,7 @@ namespace Artemis.Planetary
             _keys = keys; _keys2 = keys2; Order = order; _order2 = order2;
         }
 
+        [MethodImpl(Lanes.Optimized)]
         private void BuildNode(int index, int start, int count, int shift)
         {
             // Skip levels where every particle falls in the same octant.
@@ -260,6 +265,8 @@ namespace Artemis.Planetary
             node.MaxX = maxX; node.MaxY = maxY; node.MaxZ = maxZ;
             node.Cx = cx; node.Cy = cy; node.Cz = cz; node.Mass = m;
             node.Size = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
+            float ox = cx - 0.5f * (minX + maxX), oy = cy - 0.5f * (minY + maxY), oz = cz - 0.5f * (minZ + maxZ);
+            node.Offset = (float)Math.Sqrt(ox * ox + oy * oy + oz * oz);
             node.Start = start; node.Count = count;
             node.FirstChild = firstChild; node.ChildCount = childCount;
         }
@@ -270,6 +277,20 @@ namespace Artemis.Planetary
             public float[] X = new float[1024], Y = new float[1024], Z = new float[1024], M = new float[1024];
             public int[] Index = new int[1024];
             public int Count;
+            /// <summary>Further columns gathered beside the positions by the particle solver.</summary>
+            public readonly float[][] Extra = new float[8][];
+
+            public Scratch()
+            {
+                for (int i = 0; i < Extra.Length; i++) Extra[i] = Array.Empty<float>();
+            }
+
+            /// <summary>Makes the first <paramref name="columns"/> extra columns as long as the others.</summary>
+            public void EnsureColumns(int columns)
+            {
+                for (int i = 0; i < columns; i++)
+                    if (Extra[i].Length < X.Length) Extra[i] = new float[X.Length];
+            }
 
             public void EnsureRoom(int extra)
             {
@@ -288,6 +309,7 @@ namespace Artemis.Planetary
         /// Gravity on the particles of one group, written in sorted order. The potential is per
         /// unit mass. <paramref name="softening"/> is the Plummer length.
         /// </summary>
+        [MethodImpl(Lanes.Optimized)]
         public void GroupGravity(int group, float g, float softening, float[] ax, float[] ay, float[] az, float[]? potential)
         {
             var list = ThreadScratch;
@@ -306,8 +328,7 @@ namespace Artemis.Planetary
                 float dx = Math.Max(Math.Abs(n.Cx - bx) - ex, 0);
                 float dy = Math.Max(Math.Abs(n.Cy - by) - ey, 0);
                 float dz = Math.Max(Math.Abs(n.Cz - bz) - ez, 0);
-                float ox = n.Cx - 0.5f * (n.MinX + n.MaxX), oy = n.Cy - 0.5f * (n.MinY + n.MaxY), oz = n.Cz - 0.5f * (n.MinZ + n.MaxZ);
-                float open = n.Size * invTheta + (float)Math.Sqrt(ox * ox + oy * oy + oz * oz);
+                float open = n.Size * invTheta + n.Offset;
                 if (dx * dx + dy * dy + dz * dz > open * open)
                 {
                     list.EnsureRoom(1);
@@ -316,11 +337,16 @@ namespace Artemis.Planetary
                 }
                 else if (n.ChildCount == 0)
                 {
+                    // Whole vectors: both ends have room to spare, and leaves are too short for a block copy.
                     list.EnsureRoom(n.Count);
-                    Array.Copy(SX, n.Start, list.X, list.Count, n.Count);
-                    Array.Copy(SY, n.Start, list.Y, list.Count, n.Count);
-                    Array.Copy(SZ, n.Start, list.Z, list.Count, n.Count);
-                    Array.Copy(SM, n.Start, list.M, list.Count, n.Count);
+                    int from = n.Start, to = list.Count;
+                    for (int s = 0; s < n.Count; s += Vector<float>.Count)
+                    {
+                        new Vector<float>(SX, from + s).CopyTo(list.X, to + s);
+                        new Vector<float>(SY, from + s).CopyTo(list.Y, to + s);
+                        new Vector<float>(SZ, from + s).CopyTo(list.Z, to + s);
+                        new Vector<float>(SM, from + s).CopyTo(list.M, to + s);
+                    }
                     list.Count += n.Count;
                 }
                 else
@@ -336,6 +362,7 @@ namespace Artemis.Planetary
 
             float eps2 = Math.Max(softening * softening, 1e-12f);
             var veps = new Vector<float>(eps2);
+            float[] X = list.X, Y = list.Y, Z = list.Z, M = list.M;
             float invEps = 1f / (float)Math.Sqrt(eps2);
             for (int s = target.Start; s < target.Start + target.Count; s++)
             {
@@ -345,14 +372,13 @@ namespace Artemis.Planetary
                 var sx = Vector<float>.Zero; var sy = Vector<float>.Zero; var sz = Vector<float>.Zero; var sp = Vector<float>.Zero;
                 for (int k = 0; k < count; k += width)
                 {
-                    var dx = new Vector<float>(list.X, k) - px;
-                    var dy = new Vector<float>(list.Y, k) - py;
-                    var dz = new Vector<float>(list.Z, k) - pz;
-                    var r2 = dx * dx + dy * dy + dz * dz + veps;
-                    var inv = Vector<float>.One / Vector.SquareRoot(r2);
-                    var mi = new Vector<float>(list.M, k) * inv;
+                    var dx = new Vector<float>(X, k) - px;
+                    var dy = new Vector<float>(Y, k) - py;
+                    var dz = new Vector<float>(Z, k) - pz;
+                    var inv = Lanes.InverseRootFast(Lanes.MulAdd(dx, dx, Lanes.MulAdd(dy, dy, Lanes.MulAdd(dz, dz, veps))));
+                    var mi = new Vector<float>(M, k) * inv;
                     var mi3 = mi * inv * inv;
-                    sx += dx * mi3; sy += dy * mi3; sz += dz * mi3; sp += mi;
+                    sx = Lanes.MulAdd(dx, mi3, sx); sy = Lanes.MulAdd(dy, mi3, sy); sz = Lanes.MulAdd(dz, mi3, sz); sp += mi;
                 }
                 ax[s] = g * Vector.Dot(sx, Vector<float>.One);
                 ay[s] = g * Vector.Dot(sy, Vector<float>.One);
@@ -362,6 +388,7 @@ namespace Artemis.Planetary
         }
 
         /// <summary>Collects the sorted indices and positions of all particles inside the box.</summary>
+        [MethodImpl(Lanes.Optimized)]
         internal void QueryBox(Vector3 min, Vector3 max, Scratch list)
         {
             list.Count = 0;
@@ -378,10 +405,12 @@ namespace Artemis.Planetary
                     list.EnsureRoom(n.Count);
                     for (int s = n.Start; s < n.Start + n.Count; s++)
                     {
+                        // Written in any case and kept only if inside: about half are, which no branch can guess.
                         float x = SX[s], y = SY[s], z = SZ[s];
-                        if (x < min.X || x > max.X || y < min.Y || y > max.Y || z < min.Z || z > max.Z) continue;
-                        int k = list.Count++;
+                        int k = list.Count;
                         list.Index[k] = s; list.X[k] = x; list.Y[k] = y; list.Z[k] = z;
+                        bool inside = x >= min.X & x <= max.X & y >= min.Y & y <= max.Y & z >= min.Z & z <= max.Z;
+                        list.Count = k + (inside ? 1 : 0);
                     }
                 }
                 else

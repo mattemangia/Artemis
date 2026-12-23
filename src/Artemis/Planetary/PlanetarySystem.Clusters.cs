@@ -77,6 +77,17 @@ namespace Artemis.Planetary
             }
         }
 
+        /// <summary>Wall seconds until the slowest running build should be done, 0 if none is running.</summary>
+        public double PreparationRemaining
+        {
+            get
+            {
+                double longest = 0;
+                foreach (var p in _preparations) longest = Math.Max(longest, p.Job.Remaining);
+                return longest;
+            }
+        }
+
         // Returns the finished build for an encounter, starting it if needed; null while running.
         private ImpactPreparation? Prepared(CelestialBody a, CelestialBody? b)
         {
@@ -87,6 +98,7 @@ namespace Artemis.Planetary
                 return p.Job;
             }
             _waiting = p;
+            p.Job.Urgent = true;
             return null;
         }
 
@@ -134,6 +146,8 @@ namespace Artemis.Planetary
                 A = a, B = b,
                 Job = PlanetaryImpactSimulation.StartPreparation(bodies, counts, speed, ImpactDimensions, 60, !BlockingPreparation),
             };
+            // Without a collision under way the simulation needs next to nothing: the build may have the cores.
+            created.Job.Urgent = _clusters.Count == 0;
             _preparations.Add(created);
             return created;
         }
@@ -179,6 +193,7 @@ namespace Artemis.Planetary
             if (_resume.A != null)
             {
                 _waiting = Ensure(_resume.A, _resume.B);
+                _waiting.Job.Urgent = true;
                 _resume = default;
             }
             var w = _waiting;
@@ -509,7 +524,7 @@ namespace Artemis.Planetary
                 var r = x - main.Position;
                 var w = v - main.Velocity;
                 bool bound = w.MagnitudeSquared / 2 < G * main.Mass / r.Magnitude;
-                AddParticle(bound ? main : central, x, v, ParticleDebris, m);
+                AddParticle(bound ? main : central, x, v, main.Kind == BodyKind.Star ? ParticleEjecta : ParticleDebris, m);
             }
             _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = main, Position = main.Position });
         }
@@ -530,7 +545,7 @@ namespace Artemis.Planetary
             for (int p = 0; p < sim.Count; p++)
             {
                 sim.GetParticleState(p, out var x, out var v, out double m, out _);
-                AddParticle(host, x, v, ParticleDebris, m);
+                AddParticle(host, x, v, cluster.Sources[0].Kind == BodyKind.Star ? ParticleEjecta : ParticleDebris, m);
             }
             _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = host, Impactor = proxy, Position = proxy.Position });
         }
