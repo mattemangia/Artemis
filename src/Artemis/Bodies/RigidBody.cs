@@ -526,7 +526,8 @@ namespace Artemis.Bodies
 
                 case CollisionShapeType.Box:
                     // Rotate corners and find AABB
-                    var corners = new Vector3D[8];
+                    var min = new Vector3D(double.MaxValue);
+                    var max = new Vector3D(double.MinValue);
                     for (int i = 0; i < 8; i++)
                     {
                         var sign = new Vector3D(
@@ -539,9 +540,11 @@ namespace Artemis.Bodies
                             sign.Y * HalfExtents.Y,
                             sign.Z * HalfExtents.Z
                         );
-                        corners[i] = _position + _rotation * localCorner;
+                        var corner = _position + _rotation * localCorner;
+                        min = new Vector3D(Math.Min(min.X, corner.X), Math.Min(min.Y, corner.Y), Math.Min(min.Z, corner.Z));
+                        max = new Vector3D(Math.Max(max.X, corner.X), Math.Max(max.Y, corner.Y), Math.Max(max.Z, corner.Z));
                     }
-                    _boundingBox = AABB.FromPoints(corners);
+                    _boundingBox = new AABB(min, max);
                     break;
 
                 default:

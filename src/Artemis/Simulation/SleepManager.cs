@@ -75,8 +75,9 @@ namespace Artemis.Simulation
                 _islandIndex[bodies[i]] = i;
             }
 
-            foreach (var collision in collisions)
+            for (int i = 0; i < collisions.Count; i++)
             {
+                var collision = collisions[i];
                 if (collision.BodyA.BodyType != BodyType.Dynamic || collision.BodyB.BodyType != BodyType.Dynamic)
                     continue;
 
@@ -112,8 +113,9 @@ namespace Artemis.Simulation
             }
 
             // ...or when a moving kinematic body touches it.
-            foreach (var collision in collisions)
+            for (int i = 0; i < collisions.Count; i++)
             {
+                var collision = collisions[i];
                 IPhysicsBody? sleeper = null;
                 if (IsMovingKinematic(collision.BodyA)) sleeper = collision.BodyB;
                 else if (IsMovingKinematic(collision.BodyB)) sleeper = collision.BodyA;

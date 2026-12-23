@@ -72,7 +72,17 @@ namespace Artemis.Particles
         private bool _gpuInitialized;
 
         // Thread management
-        private readonly int _threadCount;
+        private int _threadCount;
+
+        /// <summary>
+        /// Threads the CPU solver may use (default: one per core). With 1 nothing is
+        /// scheduled on the thread pool, so an update allocates nothing for it.
+        /// </summary>
+        public int Threads
+        {
+            get => _threadCount;
+            set => _parallelOptions.MaxDegreeOfParallelism = _threadCount = Math.Max(1, value);
+        }
         private readonly ParallelOptions _parallelOptions;
 
         // Object pool for temporary arrays
