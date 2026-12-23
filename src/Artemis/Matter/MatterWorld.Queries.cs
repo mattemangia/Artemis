@@ -255,6 +255,9 @@ namespace Artemis.Matter
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
             if (snapshot.Owner != this) throw new ArgumentException("The snapshot belongs to another world.", nameof(snapshot));
             Array[] live = StateArrays();
+            // Slots made after the snapshot are free again: take them out of the grid, or a particle
+            // made there later would be linked through stale neighbours.
+            for (int i = snapshot.Count; i < _count; i++) { _bucket[i] = -1; _contactCount[i] = 0; _nBonds[i] = 0; _state[i] = 0; }
             // The node buffers swap every substep, so restore into whatever is current.
             for (int k = 0; k < live.Length; k++) Array.Copy(snapshot.Arrays[k], live[k], snapshot.Arrays[k].Length);
             _count = snapshot.Count;
