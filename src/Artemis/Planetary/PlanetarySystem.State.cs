@@ -250,10 +250,10 @@ namespace Artemis.Planetary
 
     public sealed partial class PlanetaryImpactSimulation
     {
-        // Forces are evaluated again from positions and velocities, as they are at the start of
-        // every system step, so only the moving state is stored. Density and potential are kept
-        // too: they are from before the last recentring, and reading them back keeps the energy and
-        // the picture exactly as they were.
+        // Forces are evaluated again from positions and velocities, so only the moving state is stored;
+        // the simulation that was saved does the same (RenewForces), and both go on exactly alike.
+        // Density and potential are kept too: they are from before the last recentring, and reading
+        // them back keeps the energy and the picture exactly as they were.
         internal void WriteState(StateWriter w)
         {
             w.Int(Dimensions); w.Int(Count); w.Int(_bodyCounter); w.Double(Time);
@@ -266,6 +266,7 @@ namespace Artemis.Planetary
             w.Array(_phi, Count);
             w.Array(_layer, Count);
             w.Array(_body, Count);
+            RenewForces();
         }
 
         internal static PlanetaryImpactSimulation ReadState(StateReader r, int bodies, int maxParticles, double gravity)
@@ -299,10 +300,9 @@ namespace Artemis.Planetary
                     throw StateReader.Bad("particle layer or source out of range");
             System.Array.Copy(layer, sim._layer, n);
             System.Array.Copy(body, sim._body, n);
-            sim._dirty = true;
-            sim.EnsureEvaluated();
             System.Array.Copy(eta, sim._eta, n);
             System.Array.Copy(phi, sim._phi, n);
+            sim.RenewForces();
             sim._outputDirty = true;
             return sim;
         }

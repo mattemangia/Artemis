@@ -70,8 +70,9 @@ namespace Artemis.Planetary
                 Array.Resize(ref _px, cap); Array.Resize(ref _py, cap); Array.Resize(ref _pz, cap);
             }
             int i = ParticleCount++;
-            _pr[i] = position - host.Position;
             _pv[i] = velocity - host.Velocity;
+            // The others are this much behind: they will be moved together.
+            _pr[i] = position - host.Position - _pv[i] * _particleLag;
             _pa[i] = Vector3D.Zero;
             _host[i] = host;
             _sink[i] = null;
@@ -92,7 +93,7 @@ namespace Artemis.Planetary
         public void GetParticle(int index, out Vector3D position, out Vector3D velocity)
         {
             var h = _host[index];
-            position = _pr[index] + (h?.Position ?? Vector3D.Zero);
+            position = _pr[index] + _pv[index] * _particleLag + (h?.Position ?? Vector3D.Zero);
             velocity = _pv[index] + (h?.Velocity ?? Vector3D.Zero);
         }
 
@@ -101,7 +102,7 @@ namespace Artemis.Planetary
             for (int i = 0; i < ParticleCount; i++)
             {
                 var h = _host[i];
-                var p = _pr[i] + (h?.Position ?? Vector3D.Zero);
+                var p = _pr[i] + _pv[i] * _particleLag + (h?.Position ?? Vector3D.Zero);
                 _px[i] = (float)p.X; _py[i] = (float)p.Y; _pz[i] = (float)p.Z;
             }
             _particleDirty = false;
@@ -170,6 +171,18 @@ namespace Artemis.Planetary
         private Action<int>? _particleJob;
         private double _particleDt;
         private const int Chunk = 512;
+
+        // A collision advances by tenths of a second: moving thousands of asteroids along their orbits after
+        // each would cost as much as the collision. Until this much time has passed a straight line is right
+        // to about a hundred thousandth of the radius of the body they circle, however close.
+        private double ParticleLagLimit()
+        {
+            if (_clusters.Count == 0) return 0;
+            double quickest = double.MaxValue;
+            foreach (var b in _bodies)
+                quickest = Math.Min(quickest, b.Radius * b.Radius * b.Radius / (G * b.Mass + 1e-30));
+            return 0.005 * Math.Sqrt(quickest);
+        }
 
         private void FlushParticles()
         {
