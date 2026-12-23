@@ -524,7 +524,7 @@ namespace Artemis.Planetary
                 var r = x - main.Position;
                 var w = v - main.Velocity;
                 bool bound = w.MagnitudeSquared / 2 < G * main.Mass / r.Magnitude;
-                AddParticle(bound ? main : central, x, v, ParticleDebris, m);
+                AddParticle(bound ? main : central, x, v, main.Kind == BodyKind.Star ? ParticleEjecta : ParticleDebris, m);
             }
             _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = main, Position = main.Position });
         }
@@ -545,7 +545,7 @@ namespace Artemis.Planetary
             for (int p = 0; p < sim.Count; p++)
             {
                 sim.GetParticleState(p, out var x, out var v, out double m, out _);
-                AddParticle(host, x, v, ParticleDebris, m);
+                AddParticle(host, x, v, cluster.Sources[0].Kind == BodyKind.Star ? ParticleEjecta : ParticleDebris, m);
             }
             _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = host, Impactor = proxy, Position = proxy.Position });
         }
