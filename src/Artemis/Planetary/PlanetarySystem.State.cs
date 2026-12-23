@@ -9,14 +9,16 @@ namespace Artemis.Planetary
     // again at the next step).
     public sealed partial class PlanetarySystem
     {
-        private const int StateVersion = 1;
+        private const int StateVersion = 2;
         private const int MaxBodies = 4000, MaxStateParticles = 2_000_000, MaxClusterParticles = 400_000;
         private const long MaxDraws = 20_000_000;
 
         /// <summary>Writes the complete state.</summary>
-        public void WriteState(StateWriter w)
+        public void WriteState(StateWriter w) => WriteState(w, StateVersion);
+
+        internal void WriteState(StateWriter w, int version)
         {
-            w.Int(StateVersion);
+            w.Int(version);
             w.Double(_gravityMultiplier);
             w.Double(Time); w.Double(MaxStep); w.Double(Accuracy); w.Double(GiantImpactMassRatio);
             w.Double(TrailInterval); w.Double(FrameBudgetMilliseconds); w.Double(_nextTrail);
@@ -28,7 +30,7 @@ namespace Artemis.Planetary
             w.Bool(ThermalEvolution); w.Bool(DebrisAccretion);
 
             w.Int(_bodies.Count);
-            foreach (var b in _bodies) WriteBody(w, b);
+            foreach (var b in _bodies) WriteBody(w, b, version);
             foreach (var b in _bodies) w.Int(b.Primary == null ? -1 : _bodies.IndexOf(b.Primary));
 
             w.Int(ParticleCount);
@@ -42,7 +44,7 @@ namespace Artemis.Planetary
                 w.Int(_bodies.IndexOf(c.Proxy));
                 w.Double(c.Age); w.Double(c.MinimumAge); w.Double(c.MaximumAge); w.Int(c.Syncs);
                 w.Int(c.Sources.Count);
-                foreach (var s in c.Sources) WriteBody(w, s);
+                foreach (var s in c.Sources) WriteBody(w, s, version);
                 c.Simulation.WriteState(w);
             }
 
@@ -55,7 +57,8 @@ namespace Artemis.Planetary
         /// <summary>Builds a system from a state written by <see cref="WriteState"/>.</summary>
         public static PlanetarySystem ReadState(StateReader r)
         {
-            if (r.Int(1, int.MaxValue) > StateVersion) throw StateReader.Bad("written by a newer version");
+            int version = r.Int(1, int.MaxValue);
+            if (version > StateVersion) throw StateReader.Bad("written by a newer version");
             var s = new PlanetarySystem();
             s._gravityMultiplier = r.Range(1e-6, 1e6);
             s.Time = r.Double(); s.MaxStep = r.Range(1e-3, 1e12); s.Accuracy = r.Range(1e-4, 10);
@@ -80,7 +83,7 @@ namespace Artemis.Planetary
             var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < count; i++)
             {
-                var b = ReadBody(r, s._gravityMultiplier);
+                var b = ReadBody(r, s._gravityMultiplier, version);
                 if (b.Id.Length == 0 || !ids.Add(b.Id)) throw StateReader.Bad("body ids are not unique");
                 s._bodies.Add(b);
             }
@@ -124,7 +127,7 @@ namespace Artemis.Planetary
                     Syncs = r.Int(0, int.MaxValue),
                 };
                 int sources = r.Int(1, 64);
-                for (int i = 0; i < sources; i++) cluster.Sources.Add(ReadBody(r, s._gravityMultiplier));
+                for (int i = 0; i < sources; i++) cluster.Sources.Add(ReadBody(r, s._gravityMultiplier, version));
                 cluster.Simulation = PlanetaryImpactSimulation.ReadState(r, sources, MaxClusterParticles, s._gravityMultiplier);
                 s._clusters.Add(cluster);
             }
@@ -152,7 +155,7 @@ namespace Artemis.Planetary
                     throw StateReader.Bad("particle not finite");
         }
 
-        private static void WriteBody(StateWriter w, CelestialBody b)
+        private static void WriteBody(StateWriter w, CelestialBody b, int version)
         {
             w.Text(b.Id); w.Text(b.Name); w.Text(b.NameIt);
             w.Int((int)b.Kind); w.Double(b.Mass); w.Double(b.Radius); w.Int((int)b.Lock);
@@ -178,9 +181,12 @@ namespace Artemis.Planetary
             }
             w.Int(b.Trail.Count);
             foreach (var p in b.Trail) w.Vector(p);
+            if (version < 2) return;
+            w.Bool(b.Outline != null);
+            if (b.Outline != null) w.Array(b.Outline.Radii.ToArray(), b.Outline.Radii.Length);
         }
 
-        private static CelestialBody ReadBody(StateReader r, double gravity)
+        private static CelestialBody ReadBody(StateReader r, double gravity, int version)
         {
             var b = new CelestialBody
             {
@@ -220,6 +226,8 @@ namespace Artemis.Planetary
                 });
             int trail = r.Count(100_000, 24);
             for (int i = 0; i < trail; i++) b.Trail.Add(r.Vector());
+            if (version >= 2 && r.Bool())
+                b.Outline = new BodyOutline(r.Floats(BodyOutline.Rows * BodyOutline.Columns, BodyOutline.Least, BodyOutline.Greatest));
             return b;
         }
     }
