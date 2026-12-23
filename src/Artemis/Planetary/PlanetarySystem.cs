@@ -32,6 +32,33 @@ namespace Artemis.Planetary
         public IReadOnlyList<CelestialBody> Bodies => _bodies;
         /// <summary>Simulated time in seconds.</summary>
         public double Time { get; private set; }
+        private double _gravityMultiplier = 1;
+        /// <summary>
+        /// Scales the gravitational constant for this system (1 = nature). It applies to everything that
+        /// gravity does here: orbits, particles, collisions and the surface gravity of the bodies.
+        /// </summary>
+        /// <summary>Shapes of the bodies that a collision turns into particles (null = spheres).</summary>
+        public BodyShape? ShapeOf { get; set; }
+
+        public double GravityMultiplier
+        {
+            get => _gravityMultiplier;
+            set
+            {
+                if (!(value > 0) || double.IsInfinity(value)) throw new ArgumentOutOfRangeException(nameof(value));
+                if (value == _gravityMultiplier) return;
+                FlushParticles(); // the time already passed belongs to the old value
+                _gravityMultiplier = value;
+                foreach (var b in _bodies) b.GravityMultiplier = value;
+                foreach (var c in _clusters) c.Simulation.GravityMultiplier = value;
+                // Particle bodies being built were relaxed under the old value.
+                _preparations.Clear();
+                _waiting = null;
+                _resume = default;
+            }
+        }
+        /// <summary>The gravitational constant of this system, m^3 kg^-1 s^-2.</summary>
+        public double G => Kepler.G * _gravityMultiplier;
         /// <summary>Largest integration step in seconds.</summary>
         public double MaxStep { get; set; } = Kepler.Day;
         /// <summary>Step as a fraction of the shortest pair time scale.</summary>
@@ -77,6 +104,7 @@ namespace Artemis.Planetary
             if (string.IsNullOrEmpty(body.Id)) body.Id = body.Name.ToLowerInvariant();
             string id = body.Id;
             for (int k = 2; Find(body.Id) != null; k++) body.Id = id + "-" + k;
+            body.GravityMultiplier = _gravityMultiplier;
             _bodies.Add(body);
             if (detectPrimary && body.Primary == null) body.Primary = FindPrimary(body);
             UpdateLight(body);
@@ -133,7 +161,7 @@ namespace Artemis.Planetary
                 double d = r.Magnitude;
                 if (d > 0.5 * HillRadius(p) || d >= bestDistance) continue;
                 var v = body.Velocity - p.Velocity;
-                if (v.MagnitudeSquared / 2 - Kepler.G * (p.Mass + body.Mass) / d >= 0) continue;
+                if (v.MagnitudeSquared / 2 - G * (p.Mass + body.Mass) / d >= 0) continue;
                 best = p;
                 bestDistance = d;
             }
@@ -182,10 +210,10 @@ namespace Artemis.Planetary
                     if (b.Primary != null) continue;
                     var r = b.Position - a.Position;
                     double d = Math.Max(r.Magnitude, 0.5 * (a.Radius + b.Radius));
-                    double t = Accuracy * Math.Sqrt(d * d * d / (Kepler.G * (a.Mass + b.Mass) + 1e-30));
+                    double t = Accuracy * Math.Sqrt(d * d * d / (G * (a.Mass + b.Mass) + 1e-30));
                     double speed = (b.Velocity - a.Velocity).Magnitude;
                     // Only pairs heavy enough to deflect each other need resolving.
-                    if (speed > 0 && speed * speed * d < 200 * Kepler.G * (a.Mass + b.Mass))
+                    if (speed > 0 && speed * speed * d < 200 * G * (a.Mass + b.Mass))
                         t = Math.Min(t, 0.1 * d / speed);
                     // Do not jump over the start of a collision.
                     double closing = -Vector3D.Dot(r, b.Velocity - a.Velocity) / Math.Max(r.Magnitude, 1);
@@ -259,18 +287,18 @@ namespace Artemis.Planetary
                     double r2 = d.MagnitudeSquared;
                     double soft = _roots[i].Radius + _roots[j].Radius;
                     double inv = 1 / Math.Sqrt(Math.Max(r2, 0.25 * soft * soft) + 1);
-                    var f = d * (Kepler.G * inv * inv * inv * dt);
+                    var f = d * (G * inv * inv * inv * dt);
                     _v[i] += f * _mass[j];
                     _v[j] -= f * _mass[i];
                 }
             }
         }
 
-        private static Vector3D Pull(Vector3D from, Vector3D to, double mass)
+        private Vector3D Pull(Vector3D from, Vector3D to, double mass)
         {
             var d = to - from;
             double r2 = d.MagnitudeSquared + 1;
-            return d * (Kepler.G * mass / (r2 * Math.Sqrt(r2)));
+            return d * (G * mass / (r2 * Math.Sqrt(r2)));
         }
 
         private void IntegrateSatellites(int root, int n, double dt)
@@ -287,7 +315,7 @@ namespace Artemis.Planetary
             {
                 _r[k] = _sats[k].Position - p.Position;
                 _u[k] = _sats[k].Velocity - p.Velocity;
-                double mu = Kepler.G * (p.Mass + _sats[k].Mass);
+                double mu = G * (p.Mass + _sats[k].Mass);
                 double d = _r[k].Magnitude;
                 sub = Math.Min(sub, 2 * Math.PI * Math.Sqrt(d * d * d / mu) / 16);
             }
@@ -298,7 +326,7 @@ namespace Artemis.Planetary
             for (int step = 1; step <= steps; step++)
             {
                 for (int k = 0; k < m; k++)
-                    Kepler.Propagate(Kepler.G * (p.Mass + _sats[k].Mass), ref _r[k], ref _u[k], h);
+                    Kepler.Propagate(G * (p.Mass + _sats[k].Mass), ref _r[k], ref _u[k], h);
                 KickSatellites(root, n, m, (double)step / steps, step == steps ? 0.5 * h : h);
 
                 for (int k = 0; k < m; k++)
@@ -307,7 +335,7 @@ namespace Artemis.Planetary
                     double radii = p.Radius + s.Radius;
                     double rm = _r[k].Magnitude;
                     bool outward = Vector3D.Dot(_r[k], _u[k]) > 0;
-                    if (rm < radii || (outward && rm < 2 * radii && Kepler.Periapsis(Kepler.G * (p.Mass + s.Mass), _r[k], _u[k]) < radii))
+                    if (rm < radii || (outward && rm < 2 * radii && Kepler.Periapsis(G * (p.Mass + s.Mass), _r[k], _u[k]) < radii))
                         s.TidalContact = true;
                 }
             }
@@ -462,7 +490,7 @@ namespace Artemis.Planetary
                         hit = satellitePair || r.MagnitudeSquared < radii * radii ||
                               (linearPair && (r + v * t).MagnitudeSquared < radii * radii);
                         if (!hit && IsGiantPair(a, b) && r.MagnitudeSquared < 1.7 * radii * radii && Vector3D.Dot(r, v) < 0
-                            && Kepler.Periapsis(Kepler.G * (a.Mass + b.Mass), r, v) < 0.95 * radii)
+                            && Kepler.Periapsis(G * (a.Mass + b.Mass), r, v) < 0.95 * radii)
                             hit = true;
                     }
                     if (!hit) continue;
@@ -500,7 +528,7 @@ namespace Artemis.Planetary
             var small = big == a ? b : a;
             var r = small.Position - big.Position;
             var v = small.Velocity - big.Velocity;
-            double mu = Kepler.G * (a.Mass + b.Mass);
+            double mu = G * (a.Mass + b.Mass);
             // State at first contact, on the two body orbit.
             var rc = r; var vc = v;
             MoveToContact(mu, ref rc, ref vc, a.Radius + b.Radius);
@@ -557,24 +585,41 @@ namespace Artemis.Planetary
         /// <summary>Moves part of a body into ejecta particles; momentum is conserved.</summary>
         private void ThrowEjecta(CelestialBody body, Vector3D dir, Crater crater, double mass, double impactSpeed)
         {
-            const int count = 48;
+            const int count = 900, rays = 13;
             if (mass <= 0 || mass >= 0.5 * body.Mass || body.Radius < 1e4) return;
             var side = Vector3D.Cross(dir, Math.Abs(dir.Z) < 0.9 ? new Vector3D(0, 0, 1) : new Vector3D(1, 0, 0)).Normalized;
             var side2 = Vector3D.Cross(dir, side);
             var momentum = Vector3D.Zero;
-            var random = new Random(body.Craters.Count * 7919 + count);
-            double esc = body.EscapeVelocity, m = mass / count;
+            var random = new Random(body.Craters.Count * 7919 + 192);
+            double m = mass / count;
+            var launchVelocity = body.Velocity;
             body.Mass -= mass;
+            // Point-source scaling: the mass thrown faster than v falls as v^-1.65, and the fast material comes from
+            // near the centre. Neighbouring launch points move alike, so the ejecta opens as a curtain instead of
+            // flying apart as separate shots. The powers and limits keep the energy below 2% of the impact's.
+            double escape = Math.Sqrt(2 * G * body.Mass / body.Radius);
+            double slowest = Math.Min(0.1 * escape, 0.06 * impactSpeed), fastest = 0.55 * impactSpeed;
             for (int i = 0; i < count; i++)
             {
+                double share = (i + random.NextDouble()) / count;
+                double speed = Math.Min(fastest, slowest * Math.Pow(Math.Max(share, 1e-4), -1 / 1.65));
+                double from = Math.Sqrt(slowest / speed);
+                // Material gathers into rays, more so the faster it is.
                 double az = 2 * Math.PI * random.NextDouble();
-                double speed = Math.Min(esc * (0.5 + 0.8 * Math.Pow(random.NextDouble(), 3)), impactSpeed);
-                var out1 = (dir * 0.7 + (side * Math.Cos(az) + side2 * Math.Sin(az)) * 0.7).Normalized;
-                var velocity = body.Velocity + out1 * speed;
+                az -= (0.35 + 0.5 * (1 - from)) / rays * Math.Sin(rays * az);
+                var outward = side * Math.Cos(az) + side2 * Math.Sin(az);
+                double steepness = (45 + 12 * from + 6 * (random.NextDouble() - 0.5)) * Math.PI / 180;
+                var velocity = launchVelocity + (dir * Math.Sin(steepness) + outward * Math.Cos(steepness)) * speed;
                 momentum += (velocity - body.Velocity) * m;
-                AddParticle(body, body.Position + out1 * (body.Radius * 1.01), velocity, ParticleDebris, m);
+                // Launch within the crater, not 45 degrees away around the planet.
+                double angle = Math.Min(0.1, crater.AngularRadius) * from;
+                var radial = dir * Math.Cos(angle) + outward * Math.Sin(angle);
+                AddParticle(body, body.Position + radial * (body.Radius * 1.00001), velocity, ParticleDebris, m);
             }
+            // Preserve absolute particle velocities when the remnant recoils.
+            RehostParticles(body, body, true);
             body.Velocity -= momentum / body.Mass;
+            RehostParticles(body, body, false);
         }
 
         private static void MoveToContact(double mu, ref Vector3D r, ref Vector3D v, double radii)
@@ -720,7 +765,7 @@ namespace Artemis.Planetary
             {
                 e += 0.5 * _bodies[i].Mass * _bodies[i].Velocity.MagnitudeSquared;
                 for (int j = i + 1; j < _bodies.Count; j++)
-                    e -= Kepler.G * _bodies[i].Mass * _bodies[j].Mass / (_bodies[i].Position - _bodies[j].Position).Magnitude;
+                    e -= G * _bodies[i].Mass * _bodies[j].Mass / (_bodies[i].Position - _bodies[j].Position).Magnitude;
             }
             return e;
         }

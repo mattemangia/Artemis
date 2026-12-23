@@ -28,6 +28,21 @@ namespace Artemis.Planetary
         public Vector3D Origin { get; set; }
         /// <summary>World velocity of the local frame.</summary>
         public Vector3D FrameVelocity { get; set; }
+        private double _gravity = 1;
+        /// <summary>Scales the gravitational constant (taken from the first body unless set).</summary>
+        public double GravityMultiplier
+        {
+            get => _gravity;
+            set
+            {
+                if (value == _gravity || !(value > 0)) return;
+                _gravity = value;
+                if (!_unitsSet) return;
+                _g = (float)(G * _mu / (_lu * _vu * _vu));
+                _dirty = _outputDirty = true;
+            }
+        }
+        private double G => Kepler.G * _gravity;
         /// <summary>Linear artificial viscosity.</summary>
         public float ViscosityAlpha { get; set; } = 1.0f;
         /// <summary>Quadratic artificial viscosity.</summary>

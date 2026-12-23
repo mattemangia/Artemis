@@ -32,6 +32,8 @@ namespace Artemis.Planetary.Surface
 
         // Cell fields (row-major). Temperatures are reduced to the datum; altitude cooling is added on read.
         private readonly float[] _elevation, _initialElevation, _theta, _biomass, _fire, _cloud;
+        private readonly float[] _steam; // cloud cover over water boiled by an impact
+        private bool _steaming;
         private readonly double[] _water, _ice, _lava;
 
         // Row geometry.
@@ -66,6 +68,8 @@ namespace Artemis.Planetary.Surface
         public Span<float> Fire => _fire;
         /// <summary>Cloud cover 0..1 (diagnosed every step).</summary>
         public ReadOnlySpan<float> Clouds => _cloud;
+        /// <summary>Share of each cell under steam from water boiled by a gradual impact, 0-1.</summary>
+        public ReadOnlySpan<float> Steam => _steam;
 
         /// <summary>Creates a dry, airless, flat planet at 288 K.</summary>
         /// <param name="radius">Mean radius, m.</param>
@@ -91,6 +95,7 @@ namespace Artemis.Planetary.Surface
             _biomass = new float[_n];
             _fire = new float[_n];
             _cloud = new float[_n];
+            _steam = new float[_n];
             _water = new double[_n];
             _ice = new double[_n];
             _lava = new double[_n];
@@ -277,7 +282,7 @@ namespace Artemis.Planetary.Surface
         }
 
         /// <summary>
-        /// Writes the render maps: RGBA per cell (R ice, G lava/incandescence, B vegetation, A cloud) and the
+        /// Writes the render maps: RGBA per cell (R ice, G 1-64 wildfire, 77-255 lava/incandescence, B vegetation, A cloud) and the
         /// elevation change since the terrain was loaded, m.
         /// </summary>
         public void FillRenderMaps(Span<byte> stateRgba, Span<float> height)
@@ -285,8 +290,8 @@ namespace Artemis.Planetary.Surface
             if (stateRgba.Length < _n * 4 || height.Length < _n) throw new ArgumentException("Render buffers are too small.");
             for (int k = 0; k < _n; k++)
             {
-                double glow = Math.Max((SurfaceTemperature(k) - 700) / 1300.0, Math.Min(1, _lava[k] * 2));
-                glow = Math.Max(glow, _fire[k] * 0.6);
+                double hot = Math.Max((SurfaceTemperature(k) - 700) / 1300.0, Math.Min(1, _lava[k] * 2));
+                double glow = hot > 0 ? 0.3 + 0.7 * hot : _fire[k] * 0.25;
                 stateRgba[4 * k] = ToByte(_ice[k] / 0.5);
                 stateRgba[4 * k + 1] = ToByte(glow);
                 stateRgba[4 * k + 2] = ToByte(_biomass[k] / 8.0);
@@ -319,11 +324,14 @@ namespace Artemis.Planetary.Surface
         /// <summary>Full copy of the mutable state.</summary>
         public sealed class Snapshot
         {
-            internal float[] Elevation = null!, Initial = null!, Theta = null!, Biomass = null!, Fire = null!, Cloud = null!;
+            internal float[] Elevation = null!, Initial = null!, Theta = null!, Biomass = null!, Fire = null!, Cloud = null!, Steam = null!;
             internal double[] Water = null!, Ice = null!, Lava = null!, Gas = null!, Condensed = null!, Escaped = null!, Scalars = null!;
             internal float[] FluxX = null!, FluxY = null!;
+            internal int Seed;
+            internal double VolcanicDrift;
             internal SurfaceCrater[] Craters = null!;
             internal StarLight[] Stars = null!;
+            internal object[] Fronts = null!;
             internal PlanetGlobals Globals;
         }
 
@@ -335,15 +343,18 @@ namespace Artemis.Planetary.Surface
             {
                 Elevation = (float[])_elevation.Clone(), Initial = (float[])_initialElevation.Clone(), Theta = (float[])_theta.Clone(),
                 Biomass = (float[])_biomass.Clone(), Fire = (float[])_fire.Clone(), Cloud = (float[])_cloud.Clone(),
+                Steam = (float[])_steam.Clone(), Fronts = _fronts.ConvertAll(f => (object)f.Clone()).ToArray(),
                 Water = (double[])_water.Clone(), Ice = (double[])_ice.Clone(), Lava = (double[])_lava.Clone(),
                 Gas = (double[])_gas.Clone(), Condensed = (double[])_condensed.Clone(), Escaped = (double[])_escaped.Clone(),
                 FluxX = (float[])_qx.Clone(), FluxY = (float[])_qy.Clone(),
-                Craters = _craters.ToArray(), Stars = e.Stars.ToArray(), Globals = _globals,
+                Craters = _craters.ToArray(), Stars = e.Stars.ToArray(), Globals = _globals, Seed = _seed, VolcanicDrift = _volcanicDrift,
                 Scalars = new[]
                 {
                     Time, RotationAngle, _crustCarbon, _impactorMass, _waterAdded, _gasAdded, _outgassed, _dust, _waveTime,
                     _magmaPool, _geologyTime, _volcanoState, e.Gravity, e.RotationPeriod, e.CoreHeatFlux, e.TidalHeatFlux,
-                    e.EscapeVelocity, e.CoreTemperature, e.MagneticFieldOverride, e.RockAlbedo, e.Obliquity, e.OrbitalPeriod, _waterPending, _airPending, _parity ? 1 : 0, _runoffPending
+                    e.EscapeVelocity, e.CoreTemperature, e.MagneticFieldOverride, e.RockAlbedo, e.Obliquity, e.OrbitalPeriod, _waterPending, _airPending, _parity ? 1 : 0, _runoffPending,
+                    _seaLevel, _lapse, // from the last step: temperatures read before the next one use them
+                    _tableGravity, _tableDryPressure // the vapour table is kept while the pressure barely changes
                 }
             };
         }
@@ -354,6 +365,10 @@ namespace Artemis.Planetary.Surface
             if (s.Theta.Length != _n) throw new ArgumentException("Snapshot grid differs.");
             s.Elevation.CopyTo(_elevation, 0); s.Initial.CopyTo(_initialElevation, 0); s.Theta.CopyTo(_theta, 0);
             s.Biomass.CopyTo(_biomass, 0); s.Fire.CopyTo(_fire, 0); s.Cloud.CopyTo(_cloud, 0);
+            s.Steam.CopyTo(_steam, 0);
+            _steaming = Array.Exists(_steam, v => v > 0);
+            _fronts.Clear();
+            foreach (HeatFront f in s.Fronts) _fronts.Add(f.Clone());
             s.Water.CopyTo(_water, 0); s.Ice.CopyTo(_ice, 0); s.Lava.CopyTo(_lava, 0);
             s.Gas.CopyTo(_gas, 0); s.Condensed.CopyTo(_condensed, 0); s.Escaped.CopyTo(_escaped, 0);
             s.FluxX.CopyTo(_qx, 0); s.FluxY.CopyTo(_qy, 0);
@@ -361,7 +376,8 @@ namespace Artemis.Planetary.Surface
             var e = Environment;
             e.Stars.Clear(); e.Stars.AddRange(s.Stars);
             _globals = s.Globals;
-            _seaLevel = s.Globals.WaterLevel; // starting guess of the next level search
+            if (s.Seed != _seed) InitGeology(s.Seed);
+            _volcanicDrift = s.VolcanicDrift;
             var v = s.Scalars;
             Time = v[0]; RotationAngle = v[1]; _crustCarbon = v[2]; _impactorMass = v[3]; _waterAdded = v[4];
             _gasAdded = v[5]; _outgassed = v[6]; _dust = v[7]; _waveTime = v[8]; _magmaPool = v[9]; _geologyTime = v[10];
@@ -369,6 +385,9 @@ namespace Artemis.Planetary.Surface
             e.EscapeVelocity = v[16]; e.CoreTemperature = v[17]; e.MagneticFieldOverride = v[18]; e.RockAlbedo = v[19];
             e.Obliquity = v[20]; e.OrbitalPeriod = v[21];
             _waterPending = v[22]; _airPending = v[23]; _parity = v[24] != 0; _runoffPending = v[25];
+            _seaLevel = v[26]; _lapse = v[27];
+            _tableGravity = -1;
+            if (v[28] > 0) BuildVapourTable(v[28], v[29]);
             MarkTerrainDirty();
         }
 

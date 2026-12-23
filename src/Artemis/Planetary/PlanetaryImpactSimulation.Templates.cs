@@ -64,7 +64,7 @@ namespace Artemis.Planetary
         {
             SplitBudget(a, b, particleBudget, dimensions, out int na, out int nb);
             var r = b.Position - a.Position;
-            double radii = a.Radius + b.Radius, gm = Kepler.G * (a.Mass + b.Mass);
+            double radii = a.Radius + b.Radius, gm = a.G * (a.Mass + b.Mass);
             double speed = ContactSpeed(gm, radii, r.Magnitude, (b.Velocity - a.Velocity).Magnitude);
             return StartPreparation(new[] { a, b }, new[] { na, nb }, speed, dimensions, DefaultRelaxationSteps, true);
         }
@@ -130,6 +130,7 @@ namespace Artemis.Planetary
                .Append(body.Mass.ToString("E2")).Append('|').Append(body.Radius.ToString("E2"));
             foreach (var l in layers)
                 key.Append('|').Append((int)l.Layer).Append(':').Append(l.MassFraction.ToString("F3")).Append(':').Append(l.Speed.ToString("E1"));
+            if (body.GravityMultiplier != 1) key.Append("|g").Append(body.GravityMultiplier.ToString("R"));
             string k = key.ToString();
             if (Cache.Count > CacheLimit) Cache.Clear();
             var copy = body.Clone();
@@ -145,6 +146,7 @@ namespace Artemis.Planetary
         {
             var piece = new PlanetaryImpactSimulation(dimensions);
             piece._parallel.MaxDegreeOfParallelism = degree;
+            piece.GravityMultiplier = body.GravityMultiplier;
             double radius = body.Radius, mass = body.Mass;
 
             // Density scale that gives exactly this mass inside this radius.
@@ -197,7 +199,7 @@ namespace Artemis.Planetary
         {
             _lu = length; _vu = speed; _mu = mass;
             _tu = _lu / _vu;
-            _g = (float)(Kepler.G * _mu / (_lu * _vu * _vu));
+            _g = (float)(G * _mu / (_lu * _vu * _vu));
             _unitsSet = true;
         }
 
@@ -208,6 +210,7 @@ namespace Artemis.Planetary
             double volumeScale = Math.Pow(size, Dimensions);
             if (!_unitsSet)
             {
+                if (body.GravityMultiplier != 1) GravityMultiplier = body.GravityMultiplier;
                 double speed = body.EscapeVelocity;
                 foreach (var l in Layers(body, referenceSpeed)) speed = Math.Max(speed, l.Speed);
                 SetUnits(t.Sp[0] * size, Math.Max(speed, referenceSpeed), body.Mass / t.Count);
@@ -220,24 +223,37 @@ namespace Artemis.Planetary
             var spin = body.SpinPeriod == 0 ? Vector3D.Zero : body.SpinAxis.Normalized * (2 * Math.PI / body.SpinPeriod * _tu);
             if (Dimensions == 2) { offset.Z = 0; drift.Z = 0; spin = new Vector3D(0, 0, spin.Z); }
             double volume = Math.Pow(_lu, Dimensions), pressure = _mu * _vu * _vu / volume, softest = 0;
+            var shape = ShapeOf?.Invoke(body);
+            double mean = shape != null ? MeanFactor(shape, Dimensions) : 1, cx = 0, cy = 0, cz = 0, total = 0;
             for (int i = 0; i < t.Count; i++)
             {
                 int j = start + i;
                 var local = new Vector3D(t.X[i] * size / _lu, t.Y[i] * size / _lu, t.Z[i] * size / _lu);
+                double stretch = 1;
+                if (shape != null && local.MagnitudeSquared > 0) stretch = Factor(shape, local.Normalized) / mean;
+                double cell = Math.Pow(stretch, Dimensions);
+                local *= stretch;
                 var velocity = drift + Vector3D.Cross(spin, local);
                 _x[j] = (float)(local.X + offset.X); _y[j] = (float)(local.Y + offset.Y); _z[j] = (float)(local.Z + offset.Z);
                 _vx[j] = (float)velocity.X; _vy[j] = (float)velocity.Y; _vz[j] = (float)velocity.Z;
                 _u[j] = 0; _du[j] = 0; _eta[j] = 1;
                 _m[j] = (float)(t.M[i] * weight / _mu);
-                _v0[j] = (float)(t.V0[i] * volumeScale / volume);
-                _sp[j] = (float)(t.Sp[i] * size / _lu);
-                _b[j] = (float)(t.B[i] * weight / volumeScale / pressure);
-                _coh[j] = (float)(t.Coh[i] * weight / volumeScale / pressure);
-                double depth = 1 - local.Magnitude * _lu / body.Radius;
+                _v0[j] = (float)(t.V0[i] * volumeScale * cell / volume);
+                _sp[j] = (float)(t.Sp[i] * size * stretch / _lu);
+                _b[j] = (float)(t.B[i] * weight / volumeScale / cell / pressure);
+                _coh[j] = (float)(t.Coh[i] * weight / volumeScale / cell / pressure);
+                double depth = 1 - local.Magnitude / stretch * _lu / body.Radius;
                 _t0[j] = (float)(body.SurfaceTemperature + (body.CoreTemperature - body.SurfaceTemperature) * Math.Max(0, depth));
                 _layer[j] = t.Layer[i]; _body[j] = id;
                 softest = Math.Max(softest, _sp[j]);
+                cx += _m[j] * local.X; cy += _m[j] * local.Y; cz += _m[j] * local.Z; total += _m[j];
             }
+            // An irregular shape need not have its centre of mass where the body is: put it there.
+            if (shape != null)
+                for (int j = start; j < start + t.Count; j++)
+                {
+                    _x[j] -= (float)(cx / total); _y[j] -= (float)(cy / total); _z[j] -= (float)(cz / total);
+                }
             Count = start + t.Count;
             float softening = (float)(0.6 * softest);
             _softening = start == 0 ? softening : Math.Max(_softening, softening);

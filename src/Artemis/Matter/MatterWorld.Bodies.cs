@@ -245,19 +245,25 @@ namespace Artemis.Matter
             return i;
         }
 
+        // The strength factor of a bond: a spread that depends only on which two particles it joins.
+        private static float BondStrength(int uidA, int uidB, float variation, float glue)
+        {
+            int low = Math.Min(uidA, uidB), high = Math.Max(uidA, uidB);
+            uint hash = unchecked((uint)low * 2654435761u ^ (uint)high * 2246822519u);
+            hash ^= hash >> 15;
+            hash = unchecked(hash * 3266489917u);
+            hash ^= hash >> 16;
+            float random = (hash & 0xFFFF) / 32767.5f - 1f;
+            return Math.Max(0.02f, (1f + random * variation) * glue);
+        }
+
         // Adds the same bond to both ends.
         private bool AddBond(int i, int j, float rest, float glue)
         {
             if (i == j || _nBonds[i] >= _slots || _nBonds[j] >= _slots || Bonded(i, j)) return false;
             ref MaterialInfo a = ref _info[_mx[i]];
             ref MaterialInfo b = ref _info[_mx[j]];
-            int low = Math.Min(_uid[i], _uid[j]), high = Math.Max(_uid[i], _uid[j]);
-            uint hash = unchecked((uint)low * 2654435761u ^ (uint)high * 2246822519u);
-            hash ^= hash >> 15;
-            hash = unchecked(hash * 3266489917u);
-            hash ^= hash >> 16;
-            float random = (hash & 0xFFFF) / 32767.5f - 1f;
-            float strength = Math.Max(0.02f, (1f + random * Math.Max(a.Variation, b.Variation)) * glue);
+            float strength = BondStrength(_uid[i], _uid[j], Math.Max(a.Variation, b.Variation), glue);
             _bonds[i * _slots + _nBonds[i]++] = new Bond { J = j, Rest = rest, Strength = strength };
             _bonds[j * _slots + _nBonds[j]++] = new Bond { J = i, Rest = rest, Strength = strength };
             Dirty(i);

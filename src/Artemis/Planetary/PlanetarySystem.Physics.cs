@@ -82,11 +82,11 @@ namespace Artemis.Planetary
             if (host != null)
             {
                 var r = b.Position - host.Position;
-                Kepler.ToShape(Kepler.G * (host.Mass + b.Mass), r, b.Velocity - host.Velocity, out double a, out double e);
+                Kepler.ToShape(G * (host.Mass + b.Mass), r, b.Velocity - host.Velocity, out double a, out double e);
                 if (a > 0 && e < 1)
                 {
-                    double n = Math.Sqrt(Kepler.G * (host.Mass + b.Mass) / (a * a * a));
-                    b.TidalHeating = 10.5 * 0.015 * Kepler.G * host.Mass * host.Mass * Math.Pow(b.Radius, 5) * n * e * e / Math.Pow(a, 6);
+                    double n = Math.Sqrt(G * (host.Mass + b.Mass) / (a * a * a));
+                    b.TidalHeating = 10.5 * 0.015 * G * host.Mass * host.Mass * Math.Pow(b.Radius, 5) * n * e * e / Math.Pow(a, 6);
                 }
             }
 
@@ -118,7 +118,7 @@ namespace Artemis.Planetary
                 // Energy limited hydrodynamic escape and rock sublimation.
                 double rate = 0;
                 if (b.Irradiance > 5 * 1361 || temperature > 1000)
-                    rate = 1e-4 * Math.PI * Math.Pow(b.Radius, 3) * b.Irradiance / (Kepler.G * b.Mass);
+                    rate = 1e-4 * Math.PI * Math.Pow(b.Radius, 3) * b.Irradiance / (G * b.Mass);
                 double sublimation = temperature > 2500 ? area * 0.01 * (temperature - 2500) / 500 : 0;
                 double gasLoss = Math.Min(rate * dt, b.AtmosphereMass);
                 double rockLoss = Math.Min(sublimation * dt, 0.001 * b.Mass);
@@ -170,7 +170,7 @@ namespace Artemis.Planetary
             var e2 = Vector3D.Cross(axis, e1);
             double m = 0.01 * b.Mass / count;
             b.Mass -= m * count;
-            double speed = 1.02 * Math.Sqrt(Kepler.G * b.Mass / (1.1 * b.Radius));
+            double speed = 1.02 * Math.Sqrt(G * b.Mass / (1.1 * b.Radius));
             var momentum = Vector3D.Zero;
             for (int i = 0; i < count; i++)
             {

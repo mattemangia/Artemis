@@ -87,6 +87,9 @@ namespace Artemis.Planetary.Surface
         /// <summary>Surface gravity, m/s².</summary>
         public double Gravity = 9.81;
 
+        /// <summary>Scale of the gravitational constant behind <see cref="Gravity"/> (see <see cref="PlanetarySystem.GravityMultiplier"/>).</summary>
+        public double GravityMultiplier = 1;
+
         /// <summary>Sidereal rotation period, s. Infinity or 0 means no spin relative to the stars' frame.</summary>
         public double RotationPeriod = 86164;
 

@@ -17,6 +17,7 @@ namespace Artemis.Planetary
         private double _accretionLag;
         private int _moonlets;
         private readonly Random _accretionRandom = new(12345);
+        private long _accretionDraws;   // lets a saved state bring the generator to the same point
 
         private struct Orbit
         {
@@ -67,13 +68,14 @@ namespace Artemis.Planetary
                     if (Vector3D.Dot(p.Normal, q.Normal) < 0 || tilt > 0.3) continue;
 
                     double a = 0.5 * (p.A + q.A);
-                    double mu = Kepler.G * p.Host.Mass;
+                    double mu = G * p.Host.Mass;
                     double radii = LumpRadius(p.Mass) + LumpRadius(q.Mass);
-                    double escape2 = 2 * Kepler.G * (p.Mass + q.Mass) / radii;
+                    double escape2 = 2 * G * (p.Mass + q.Mass) / radii;
                     double speed = Math.Sqrt(mu / a * (p.E * p.E + q.E * q.E + tilt * tilt + 0.0025));
                     double section = Math.PI * radii * radii * (1 + escape2 / (speed * speed));
                     // Both orbits fill a torus of width and height 0.1 a.
                     double volume = 2 * Math.PI * a * (0.1 * a) * (0.1 * a);
+                    _accretionDraws++;
                     if (_accretionRandom.NextDouble() > 1 - Math.Exp(-section * speed * span / volume)) continue;
 
                     int big = p.Body != null || (q.Body == null && p.Mass >= q.Mass) ? i : j;
@@ -90,7 +92,7 @@ namespace Artemis.Planetary
         private void AddOrbit(CelestialBody host, Vector3D r, Vector3D v, double mass, int index, CelestialBody? body)
         {
             if (host.IsCluster) return;
-            double mu = Kepler.G * host.Mass;
+            double mu = G * host.Mass;
             Kepler.ToShape(mu, r, v, out double a, out double e);
             if (a <= 0 || e >= 1) return;
             // Inside the Roche limit lumps cannot hold together: rings stay rings.

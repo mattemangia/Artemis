@@ -8,6 +8,39 @@ namespace Artemis.Tests
     public class PlanetarySystemTests
     {
         [Fact]
+        public void EjectaLeavesAsACurtainAndKeepsMassAndMomentum()
+        {
+            var sys = new PlanetarySystem { MaxStep = 1 };
+            var earth = sys.Add(PlanetaryPresets.Planet("Earth"), false);
+            earth.Position = earth.Velocity = Vector3D.Zero;
+            var rock = new CelestialBody { Id = "rock", Name = "rock", Kind = BodyKind.Asteroid, Radius = 5000, Mass = 1.4e15 };
+            rock.Position = new Vector3D(earth.Radius + 40e3, 0, 0);
+            rock.Velocity = new Vector3D(-20e3, 0, 0);
+            sys.Add(rock, false);
+            double mass = earth.Mass + rock.Mass, push = rock.Mass * 20e3;
+            for (int i = 0; i < 20 && sys.ParticleCount == 0; i++) sys.Advance(0.5);
+            Assert.True(sys.ParticleCount > 500);
+
+            double slow = 0, slowRadius = 0, fastRadius = 0, thrown = 0, momentum = 0;
+            int fast = 0;
+            for (int i = 0; i < sys.ParticleCount; i++)
+            {
+                sys.GetParticle(i, out var x, out var v);
+                double m = sys.ParticleMass[i];
+                thrown += m;
+                momentum += m * v.X;
+                double off = Math.Sqrt(x.Y * x.Y + x.Z * x.Z), speed = (v - earth.Velocity).Magnitude;
+                Assert.InRange(speed, 0, 0.6 * 20.1e3 * 1.2);
+                if (speed < 1600) { slow++; slowRadius += off; }
+                else if (speed > 6000) { fast++; fastRadius += off; }
+            }
+            // Most of the material is slow and comes from near the rim, a little is fast and comes from the centre.
+            Assert.True(slow > 4 * fast && fast > 0, $"{slow} slow, {fast} fast");
+            Assert.Equal(mass, earth.Mass + thrown, mass * 1e-12);
+            Assert.InRange(momentum + earth.Mass * earth.Velocity.X, -push * 1.25, -push * 0.75);
+        }
+
+        [Fact]
         public void KeplerPropagationClosesAnEllipseAndReverses()
         {
             double mu = Kepler.G * Stars.SolarMass;

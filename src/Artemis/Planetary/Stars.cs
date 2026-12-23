@@ -62,7 +62,7 @@ namespace Artemis.Planetary
                     break;
                 case StellarStage.WhiteDwarf: r = 8.4e6 * Math.Pow(m / (0.6 * SolarMass), -1.0 / 3.0); l = 0.002 * SolarLuminosity; break;
                 case StellarStage.NeutronStar: r = 1.1e4; l = 1e-4 * SolarLuminosity; break;
-                case StellarStage.BlackHole: r = 2 * Kepler.G * m / (2.998e8 * 2.998e8); l = 0; break;
+                case StellarStage.BlackHole: r = 2 * star.G * m / (2.998e8 * 2.998e8); l = 0; break;
                 default: r = Radius(m); l = Luminosity(m); break;
             }
             star.Radius = r;

@@ -119,12 +119,17 @@ namespace Artemis.Planetary
         public BodyKind Kind { get => _kind; set => _kind = value; }
         /// <summary>Mass in kg.</summary>
         public double Mass { get; set; }
+        /// <summary>Gravity multiplier of the system holding the body (<see cref="PlanetarySystem.GravityMultiplier"/>).</summary>
+        public double GravityMultiplier { get; internal set; } = 1;
+        /// <summary>The gravitational constant that acts on this body.</summary>
+        public double G => Kepler.G * GravityMultiplier;
         /// <summary>Mean radius in metres.</summary>
         public double Radius { get; set; }
         /// <summary>Behaviour of the Set* editing methods.</summary>
         public EditLock Lock { get; set; } = EditLock.Density;
         /// <summary>Layer mass fractions (defaults to the typical ones of the kind).</summary>
         public Composition Composition { get => _composition ?? Composition.For(_kind); set => _composition = value; }
+        internal bool HasComposition => _composition != null;
         /// <summary>Position in metres.</summary>
         public Vector3D Position { get; set; }
         /// <summary>Velocity in m/s.</summary>
@@ -214,9 +219,9 @@ namespace Artemis.Planetary
         /// <summary>Mean density in kg/m^3.</summary>
         public double Density => Radius > 0 ? Mass / (4.0 / 3.0 * Math.PI * Radius * Radius * Radius) : 0;
         /// <summary>Surface escape velocity in m/s.</summary>
-        public double EscapeVelocity => Radius > 0 ? Math.Sqrt(2 * Kepler.G * Mass / Radius) : 0;
+        public double EscapeVelocity => Radius > 0 ? Math.Sqrt(2 * G * Mass / Radius) : 0;
         /// <summary>Surface gravity in m/s^2.</summary>
-        public double SurfaceGravity => Radius > 0 ? Kepler.G * Mass / (Radius * Radius) : 0;
+        public double SurfaceGravity => Radius > 0 ? G * Mass / (Radius * Radius) : 0;
         /// <summary>Water and ice mass in kg.</summary>
         public double WaterMass => Mass * Composition.Water;
         /// <summary>Gas and atmosphere mass in kg.</summary>
@@ -224,7 +229,7 @@ namespace Artemis.Planetary
         /// <summary>Black body equilibrium temperature under the current irradiance, K.</summary>
         public double EquilibriumTemperature => Math.Pow(Irradiance * (1 - Albedo) / (4 * 5.670374e-8), 0.25);
         /// <summary>Rotation period below which the equator is unbound, s.</summary>
-        public double BreakUpPeriod => Mass > 0 ? 2 * Math.PI * Math.Sqrt(Radius * Radius * Radius / (Kepler.G * Mass)) : 0;
+        public double BreakUpPeriod => Mass > 0 ? 2 * Math.PI * Math.Sqrt(Radius * Radius * Radius / (G * Mass)) : 0;
         /// <summary>Flattening (equatorial - polar) / equatorial caused by rotation.</summary>
         public double Oblateness
         {
@@ -288,7 +293,7 @@ namespace Artemis.Planetary
                 CoreTemperature = CoreTemperature, Albedo = Albedo, Greenhouse = Greenhouse, MagneticField = MagneticField,
                 Color = Color, Color2 = Color2, AtmosphereColor = AtmosphereColor, RingRadius = RingRadius,
                 Primary = Primary, TidalDisruption = TidalDisruption, Stage = Stage, Age = Age, Luminosity = Luminosity,
-                Irradiance = Irradiance, State = State, AccretedMass = AccretedMass, SurfaceModel = SurfaceModel, InitialVolatiles = InitialVolatiles,
+                Irradiance = Irradiance, State = State, AccretedMass = AccretedMass, SurfaceModel = SurfaceModel, InitialVolatiles = InitialVolatiles, GravityMultiplier = GravityMultiplier,
             };
             foreach (var c in Craters) b.Craters.Add(c.Clone());
             return b;

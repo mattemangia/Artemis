@@ -20,9 +20,9 @@ namespace Artemis.Planetary
             FromBodies(a, b, particleBudget, dimensions, null);
 
         internal static PlanetaryImpactSimulation FromBodies(CelestialBody a, CelestialBody b, int particleBudget, int dimensions,
-            ImpactPreparation? prepared)
+            ImpactPreparation? prepared, BodyShape? shapes = null)
         {
-            var sim = new PlanetaryImpactSimulation(dimensions);
+            var sim = new PlanetaryImpactSimulation(dimensions) { GravityMultiplier = a.GravityMultiplier, ShapeOf = shapes };
             var pa = a.Clone();
             var pb = b.Clone();
             if (dimensions == 2)
@@ -36,9 +36,19 @@ namespace Artemis.Planetary
             var r = pb.Position - pa.Position;
             var w = pb.Velocity - pa.Velocity;
             double start = 1.2 * (pa.Radius + pb.Radius);
+            // Long bodies must not start inside each other.
+            var line = r.Magnitude > 0 ? r.Normalized : new Vector3D(1, 0, 0);
+            var shapeA = shapes?.Invoke(pa);
+            var shapeB = shapes?.Invoke(pb);
+            if (shapeA != null || shapeB != null)
+            {
+                double ra = pa.Radius * (shapeA != null ? Factor(shapeA, line) / MeanFactor(shapeA, dimensions) : 1);
+                double rb = pb.Radius * (shapeB != null ? Factor(shapeB, -line) / MeanFactor(shapeB, dimensions) : 1);
+                start = Math.Max(start, 1.05 * (ra + rb));
+            }
             if (r.Magnitude < start && w.MagnitudeSquared > 0)
             {
-                double mu = Kepler.G * m;
+                double mu = a.G * m;
                 double sign = -1;
                 double hi = start / w.Magnitude;
                 for (int i = 0; i < 40; i++)
@@ -67,7 +77,7 @@ namespace Artemis.Planetary
             pb.Position = x + r * (pa.Mass / m); pb.Velocity = v + w * (pa.Mass / m);
 
             SplitBudget(pa, pb, particleBudget, dimensions, out int na, out int nb);
-            double speed = Math.Sqrt(w.MagnitudeSquared + 2 * Kepler.G * m / (pa.Radius + pb.Radius));
+            double speed = Math.Sqrt(w.MagnitudeSquared + 2 * a.G * m / (pa.Radius + pb.Radius));
             if (prepared == null)
             {
                 sim.AddBody(pa, na, true, speed);
@@ -139,7 +149,7 @@ namespace Artemis.Planetary
                 if (rs != null) { rs[i] = radius - i * dr; ms![i] = Math.Max(m, 0); }
                 m -= shell * rho * dr;
                 if (m <= 0) { if (rs == null) return -1 - (steps - i); m = 0; }
-                p += Kepler.G * Math.Max(m, 0) * rho / (r * r + 0.01 * dr * dr) * dr;
+                p += G * Math.Max(m, 0) * rho / (r * r + 0.01 * dr * dr) * dr;
                 if (p > 1e17) p = 1e17;
             }
             if (rs != null) { rs[steps] = 0; ms![steps] = 0; }
