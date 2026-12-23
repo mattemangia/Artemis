@@ -308,10 +308,10 @@ namespace Artemis.Planetary
 
         private bool FrameLimited => FrameBudgetMilliseconds > 0 && !BlockingPreparation;
 
-        private double ClusterStep(double dt, int budget, out int cost)
+        private double ClusterStep(double dt, int budget, double spentMs, out int cost)
         {
             int allowed = Math.Max(1, Math.Min(budget, ClusterSubSteps));
-            if (FrameLimited) allowed = Math.Max(1, Math.Min(allowed, (int)(FrameBudgetMilliseconds / _subStepMs)));
+            if (FrameLimited) allowed = Math.Max(1, Math.Min(allowed, (int)((FrameBudgetMilliseconds - spentMs) / _subStepMs)));
             var clock = System.Diagnostics.Stopwatch.StartNew();
             int taken = 0;
             foreach (var c in _clusters)

@@ -187,13 +187,13 @@ namespace Artemis.Planetary
                 if (dt >= remaining) dt = remaining;
                 else if (2 * dt > remaining) dt = remaining / 2;
                 int cost = 1;
-                if (_clusters.Count > 0) dt = ClusterStep(dt, budget, out cost);
+                if (_clusters.Count > 0) dt = ClusterStep(dt, budget, clock.Elapsed.TotalMilliseconds, out cost);
                 Step(dt);
                 done += dt;
                 budget -= cost;
                 if (remaining == dt) break;
             }
-            FlushParticles();
+            if (_particleLag >= Math.Min(ParticleStep, ParticleLagLimit())) FlushParticles();
             return done;
         }
 
