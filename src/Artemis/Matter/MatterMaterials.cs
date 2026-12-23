@@ -148,6 +148,7 @@ namespace Artemis.Matter
             // Glass and polymers.
             var glass = Brittle("glass", "Glass", "Vetro", MatterCategory.Glass, 2500, 70, 45, 15, 0x669FD8E0, 1700, 840, 1, 0.6f);
             glass.Opacity = 0.35f; glass.Roughness = 0.05f; glass.Damping = 0.01f; glass.NotchSensitivity = 0.5f;
+            glass.ShardSize = 0.07f;
             var armGlass = Brittle("glass_armoured", "Armoured glass", "Vetro blindato", MatterCategory.Glass, 2450, 72, 180, 12, 0x7779C4B4, 1700, 900, 1, 0.2f);
             armGlass.Damping = 0.02f; armGlass.NotchSensitivity = 0.3f;
             armGlass.Opacity = 0.45f; armGlass.Roughness = 0.05f;

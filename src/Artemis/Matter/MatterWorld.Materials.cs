@@ -14,6 +14,7 @@ namespace Artemis.Matter
             public float Yield, Ultimate, Tensile, Ductility, CompressionFactor, Variation;
             public float Softening;               // failure strain / strength strain of brittle bonds
             public float Notch;                   // bond strength kept by a particle that has cracked
+            public float Shard, Dice;             // sizes of the fracture pattern, 0 = none
             public float Friction, Restitution, CohesionForce, Damping, Diffusivity, Viscosity;
             public float Melting, Ignition, Trigger, DetonationVelocity, Energy; // Energy: J per particle
             public float Rate, SofteningExponent, SpawnTemperature, TensileStress;
@@ -87,6 +88,8 @@ namespace Artemis.Matter
                 d.Softening = !d.Brittle ? 1f
                     : Math.Max(1f, Math.Min(12f, 2f * m.FractureEnergy * young / (strengthStress * strengthStress * _h)));
                 d.Notch = 1f - Math.Max(0f, Math.Min(0.9f, m.NotchSensitivity));
+                d.Shard = Math.Max(0f, m.ShardSize);
+                d.Dice = Math.Max(0f, m.DiceSize);
                 d.Variation = Math.Max(0f, Math.Min(0.9f, m.StrengthVariation));
                 d.Friction = Math.Max(0f, m.Friction);
                 d.Restitution = Math.Max(0.01f, Math.Min(1f, m.Restitution));

@@ -138,6 +138,9 @@ namespace Artemis.Matter
                 for (int k = 0; k < q.EventCount; k++) Emit(q.Events[k]);
                 foreach (int i in q.Broken) CompactBonds(i);
             }
+            // Only once every broken slot is gone, so that the pattern sees clean bonds.
+            foreach (int i in _shatter) Shatter(i);
+            _shatter.Clear();
             _maxSpeed = (float)Math.Sqrt(max);
             // Sleeping decisions first, then wake ups override them.
             for (int a = 0; a < _activeCount; a++)
@@ -207,7 +210,11 @@ namespace Artemis.Matter
             }
             bool wasInterior = _nBonds[i] >= FullBonds;
             _nBonds[i] = n;
-            if (removed && !_cracked[i] && _info[_mx[i]].Notch < 1f) Crack(i);
+            if (removed && !_cracked[i])
+            {
+                if (_info[_mx[i]].Shard > 0 || _info[_mx[i]].Dice > 0) _shatter.Add(i);
+                else if (_info[_mx[i]].Notch < 1f) Crack(i);
+            }
             Dirty(i);
             if (wasInterior && n < FullBonds) _exposed.Add(i);
         }

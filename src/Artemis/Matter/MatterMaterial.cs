@@ -45,6 +45,16 @@ namespace Artemis.Matter
         /// change the strength of an unbroken piece.
         /// </summary>
         public float NotchSensitivity { get; set; }
+        /// <summary>
+        /// m. When not zero, the first break of a piece cuts it into radial cracks and
+        /// rings around that point, the innermost this wide: annealed glass.
+        /// </summary>
+        public float ShardSize { get; set; }
+        /// <summary>
+        /// m. When not zero, the first break of a piece crumbles all of it into dice about
+        /// this wide (never less than about two particles): tempered glass.
+        /// </summary>
+        public float DiceSize { get; set; }
         /// <summary>Compressive strength as a multiple of the tensile strength.</summary>
         public float CompressionFactor { get; set; } = 4f;
         /// <summary>Random spread of bond strength, 0..1.</summary>
