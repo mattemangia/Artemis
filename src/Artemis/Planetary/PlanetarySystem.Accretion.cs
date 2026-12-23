@@ -136,7 +136,7 @@ namespace Artemis.Planetary
         // While the gathering is sped up, unfinished worlds simply join, dozens in a few minutes; the particles
         // are kept for the impacts between planets.
         private bool Embryos(CelestialBody a, CelestialBody b) =>
-            AccretionTimeScale > 1 && Newborn(a) && Newborn(b) && Math.Min(a.Mass, b.Mass) < PlanetMass;
+            AccretionTimeScale > 1 && Newborn(a) && Newborn(b) && !(a.Kind == BodyKind.Rocky && b.Kind == BodyKind.Rocky);
 
         // Two bodies whose orbits have brought them together. Embryos join; two planets collide for real.
         private void Encounter(CelestialBody big, CelestialBody small, CelestialBody host)
@@ -164,7 +164,7 @@ namespace Artemis.Planetary
             small.Position = big.Position + place * (radii * 1.0001);
             small.Velocity = velocity;
             RehostParticles(small, small, false);
-            if (small.Mass >= PlanetMass && ImpactBehavior == GiantImpactBehavior.Simulate) return;   // found by the next step
+            if (big.Kind == BodyKind.Rocky && small.Kind == BodyKind.Rocky && ImpactBehavior == GiantImpactBehavior.Simulate) return;   // found by the next step
             _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.Merge, Time = Time, Target = big, Impactor = small.Clone(), Position = small.Position, RelativeSpeed = (velocity - big.Velocity).Magnitude });
             Merge(big, small);
         }
