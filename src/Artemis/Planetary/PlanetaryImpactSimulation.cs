@@ -280,8 +280,15 @@ namespace Artemis.Planetary
 
         private void EnsureEvaluated()
         {
-            if (!_dirty || Count == 0) return;
+            if (Count == 0) return;
+            if (!_dirty)
+            {
+                // Bodies outside changed, the particles did not: the forces among these still hold.
+                if (_externalDirty) CompleteForces();
+                return;
+            }
             _dirty = false;
+            _gravityCount = -1;
             Array.Copy(_vx, _pvxFor(Count), Count);
             Array.Copy(_vy, _pvy, Count);
             Array.Copy(_vz, _pvz, Count);
@@ -315,6 +322,8 @@ namespace Artemis.Planetary
                 _pvx[i] = _vx[i] + _ax[i] * h; _pvy[i] = _vy[i] + _ay[i] * h; _pvz[i] = _vz[i] + _az[i] * h;
                 _pu[i] = Math.Max(0, _u[i] + _du[i] * h);
             }
+            _gravityAge += dt;
+            _gravityUses++;
             Evaluate();
             for (int i = 0; i < Count; i++)
             {
@@ -335,7 +344,7 @@ namespace Artemis.Planetary
         private float[] _sv0 = Array.Empty<float>(), _su = Array.Empty<float>(), _sb = Array.Empty<float>(), _scoh = Array.Empty<float>();
         private float[] _sax = Array.Empty<float>(), _say = Array.Empty<float>(), _saz = Array.Empty<float>(), _sphi = Array.Empty<float>();
         private float[] _seta = Array.Empty<float>(), _sA = Array.Empty<float>(), _sAth = Array.Empty<float>(), _scs = Array.Empty<float>();
-        private float[] _sdu = Array.Empty<float>(), _sdt = Array.Empty<float>();
+        private float[] _sdu = Array.Empty<float>(), _sdt = Array.Empty<float>(), _srho = Array.Empty<float>();
         private byte[] _sl = Array.Empty<byte>();
         private int[] _nbCount = Array.Empty<int>();
         // Per particle, the vectors of candidates of its group that hold a neighbour: found with the density,
@@ -344,12 +353,25 @@ namespace Artemis.Planetary
         private ushort[] _blocks = Array.Empty<ushort>();
         private int[] _blockCount = Array.Empty<int>();
         private (int[] Index, int Count)[] _near = Array.Empty<(int[], int)>();
-        private float _hMax, _dtStable;
+        private float _dtStable, _dtInternal;
+        private bool _externalDirty;
+        private readonly WorkSharing _team = new();
         private Action<int>? _densityJob, _forceJob;
+
+        // Gravity has a time step of its own. Between asteroids it changes over many minutes, while the shock
+        // needs steps of a tenth of a second: the same field serves until a hundredth of the time in which it
+        // could move a particle by its own size. Between planets that is less than one step.
+        private const float GravityHold = 0.01f;
+        private const int GravityUses = 8;
+        private float[] _gx = Array.Empty<float>(), _gy = Array.Empty<float>(), _gz = Array.Empty<float>();
+        private float _gravityAge, _gravityLimit;
+        private int _gravityUses, _gravityCount = -1;
+        private bool _walkGravity;
 
         private void Evaluate()
         {
             int n = Count;
+            _walkGravity = _gravityCount != n || _gravityUses >= GravityUses || _gravityAge > _gravityLimit;
             _tree.Build(_x, _y, _z, _m, n);
             if (_sh.Length < n)
             {
@@ -358,7 +380,7 @@ namespace Artemis.Planetary
                 _sv0 = new float[cap]; _su = new float[cap]; _sb = new float[cap]; _scoh = new float[cap];
                 _sax = new float[cap]; _say = new float[cap]; _saz = new float[cap]; _sphi = new float[cap];
                 _seta = new float[cap]; _sA = new float[cap]; _sAth = new float[cap]; _scs = new float[cap];
-                _sdu = new float[cap]; _sdt = new float[cap]; _sl = new byte[cap];
+                _sdu = new float[cap]; _sdt = new float[cap]; _srho = new float[cap]; _sl = new byte[cap];
                 _nbCount = new int[cap]; _blocks = new ushort[cap * MaxBlocks]; _blockCount = new int[cap];
             }
             if (_near.Length < _tree.GroupCount)
@@ -367,40 +389,52 @@ namespace Artemis.Planetary
                 Array.Resize(ref _near, _tree.GroupCount + _tree.GroupCount / 4);
                 for (int g = had; g < _near.Length; g++) _near[g].Index = Array.Empty<int>();
             }
-            _hMax = 0;
             var order = _tree.Order;
             for (int s = 0; s < n; s++)
             {
                 int i = order[s];
                 float h = Support * _sp[i];
                 _sh[s] = h;
-                if (h > _hMax) _hMax = h;
                 _svx[s] = _pvx[i]; _svy[s] = _pvy[i]; _svz[s] = _pvz[i];
                 _sv0[s] = _v0[i]; _su[s] = _pu[i]; _sb[s] = _b[i]; _scoh[s] = _coh[i]; _sl[s] = _layer[i];
             }
 
+            _tree.SetReach(_sh);
             _densityJob ??= DensityGroup;
-            Parallel.For(0, _tree.GroupCount, _parallel, _densityJob);
-            RemoveNetGravity(n);
+            _team.Run(_tree.GroupCount, _densityJob, _parallel);
+            if (_walkGravity) KeepGravity(n);
             _forceJob ??= ForceGroup;
-            Parallel.For(0, _tree.GroupCount, _parallel, _forceJob);
+            _team.Run(_tree.GroupCount, _forceJob, _parallel);
 
             float dtMin = float.MaxValue;
             for (int s = 0; s < n; s++)
             {
                 int i = order[s];
-                _ax[i] = _sax[s]; _ay[i] = _say[s]; _az[i] = _saz[s];
                 _du[i] = _sdu[s];
                 _eta[i] = _seta[s];
                 _phi[i] = _sphi[s];
                 if (_sdt[s] < dtMin) dtMin = _sdt[s];
             }
-            _dtStable = dtMin;
+            _dtInternal = dtMin;
+            CompleteForces();
+        }
+
+        // Forces of the particles on each other, from the last evaluation, and those from outside.
+        private void CompleteForces()
+        {
+            _externalDirty = false;
+            var order = _tree.Order;
+            for (int s = 0; s < Count; s++)
+            {
+                int i = order[s];
+                _ax[i] = _sax[s]; _ay[i] = _say[s]; _az[i] = _saz[s];
+            }
+            _dtStable = _dtInternal;
             ApplyExternalForces();
         }
 
         // The tree is not exactly symmetric; self-gravity must not push the body as a whole.
-        private void RemoveNetGravity(int n)
+        private void KeepGravity(int n)
         {
             double fx = 0, fy = 0, fz = 0, total = 0;
             var order = _tree.Order;
@@ -410,9 +444,22 @@ namespace Artemis.Planetary
                 fx += m * _sax[s]; fy += m * _say[s]; fz += m * _saz[s];
                 total += m;
             }
-            if (total <= 0) return;
+            if (total <= 0) total = 1;
             float x = (float)(fx / total), y = (float)(fy / total), z = (float)(fz / total);
-            for (int s = 0; s < n; s++) { _sax[s] -= x; _say[s] -= y; _saz[s] -= z; }
+            if (_gx.Length < n) { _gx = new float[_x.Length]; _gy = new float[_x.Length]; _gz = new float[_x.Length]; }
+            float quickest = 0;
+            for (int s = 0; s < n; s++)
+            {
+                int i = order[s];
+                float ax = _sax[s] - x, ay = _say[s] - y, az = _saz[s] - z;
+                _sax[s] = _gx[i] = ax; _say[s] = _gy[i] = ay; _saz[s] = _gz[i] = az;
+                quickest = Math.Max(quickest, (ax * ax + ay * ay + az * az) / (_sp[i] * _sp[i]));
+            }
+            _gravityAge = 0;
+            _gravityUses = 0;
+            _gravityCount = n;
+            // The square root of size over acceleration, for the particle where it is shortest.
+            _gravityLimit = quickest > 0 ? GravityHold / (float)Math.Sqrt(Math.Sqrt(quickest)) : float.MaxValue;
         }
 
         // Particles near enough to a group to touch any of it, followed by lanes far away from everything.
@@ -422,9 +469,8 @@ namespace Artemis.Planetary
             _tree.GetGroupBounds(group, out var min, out var max);
             float hg = 0;
             for (int s = start; s < start + count; s++) hg = Math.Max(hg, _sh[s]);
-            var grow = new Vector3(0.5f * (hg + _hMax));
             var list = BarnesHutTree.ThreadScratch;
-            _tree.QueryBox(min - grow, max + grow, list);
+            _tree.QueryNear(min, max, hg, list);
             int width = Vector<float>.Count;
             list.EnsureRoom(width);
             list.EnsureColumns(columns);
@@ -437,8 +483,14 @@ namespace Artemis.Planetary
         [MethodImpl(Lanes.Optimized)]
         private void DensityGroup(int group)
         {
-            _tree.GroupGravity(group, _g, _softening, _sax, _say, _saz, _sphi);
             _tree.GetGroup(group, out int start, out int count);
+            if (_walkGravity) _tree.GroupGravity(group, _g, _softening, _sax, _say, _saz, _sphi);
+            else
+                for (int s = start; s < start + count; s++)
+                {
+                    int i = _tree.Order[s];
+                    _sax[s] = _gx[i]; _say[s] = _gy[i]; _saz[s] = _gz[i]; _sphi[s] = _phi[i];
+                }
             var list = Candidates(group, start, count, 1);
             ref var near = ref _near[group];
             if (near.Index.Length < list.Count) near.Index = new int[list.Count + list.Count / 4 + 16];
@@ -450,7 +502,8 @@ namespace Artemis.Planetary
             for (int k = candidates; k < candidates + width; k++) V0[k] = 0;
 
             bool flat = Dimensions == 2;
-            Span<ushort> blocks = candidates < 8192 ? stackalloc ushort[candidates / width + 1] : new ushort[candidates / width + 1];
+            // Room for the whole vectors written past the end.
+            Span<ushort> blocks = candidates < 8192 ? stackalloc ushort[candidates / width + 8] : new ushort[candidates / width + 8];
             var half = new Vector<float>(0.5f);
             var one = Vector<float>.One;
             var four = new Vector<float>(4f);
@@ -466,13 +519,14 @@ namespace Artemis.Planetary
                 var found = Vector<int>.Zero;
                 int used = 0;
                 // Which vectors matter is unpredictable: noting them down without a branch is the fast way.
-                for (int b = 0; b * width < candidates; b++)
+                int b0 = Lanes.Within(X, Y, Z, H, candidates, px, py, pz, vh, blocks, ref used);
+                for (int b = b0; b * width < candidates; b++)
                 {
                     int k = b * width;
-                    var dx = new Vector<float>(X, k) - px;
-                    var dy = new Vector<float>(Y, k) - py;
-                    var dz = new Vector<float>(Z, k) - pz;
-                    var h = (new Vector<float>(H, k) + vh) * half;
+                    var dx = Lanes.At(X, k) - px;
+                    var dy = Lanes.At(Y, k) - py;
+                    var dz = Lanes.At(Z, k) - pz;
+                    var h = (Lanes.At(H, k) + vh) * half;
                     blocks[used] = (ushort)b;
                     used += Vector.LessThanAny(Lanes.MulAdd(dx, dx, Lanes.MulAdd(dy, dy, dz * dz)), h * h) ? 1 : 0;
                 }
@@ -481,11 +535,11 @@ namespace Artemis.Planetary
                 for (int b = 0; b < used; b++)
                 {
                     int k = blocks[b] * width;
-                    var dx = new Vector<float>(X, k) - px;
-                    var dy = new Vector<float>(Y, k) - py;
-                    var dz = new Vector<float>(Z, k) - pz;
+                    var dx = Lanes.At(X, k) - px;
+                    var dy = Lanes.At(Y, k) - py;
+                    var dz = Lanes.At(Z, k) - pz;
                     var r2 = Lanes.MulAdd(dx, dx, Lanes.MulAdd(dy, dy, dz * dz));
-                    var h = (new Vector<float>(H, k) + vh) * half;
+                    var h = (Lanes.At(H, k) + vh) * half;
                     var mask = Vector.LessThan(r2, h * h);
                     var inverse = one / h;
                     var q = r2 * Lanes.InverseRoot(r2 + tiny) * inverse;
@@ -494,12 +548,13 @@ namespace Artemis.Planetary
                     var kernel = t2 * t2 * Lanes.MulAdd(four, q, one) * inverse * inverse;
                     if (!flat) kernel *= inverse;
                     // The particle itself is among them, at distance zero.
-                    sum = Lanes.MulAdd(new Vector<float>(V0, k), Vector.ConditionalSelect(mask, kernel, Vector<float>.Zero), sum);
+                    sum = Lanes.MulAdd(Lanes.At(V0, k), Vector.ConditionalSelect(mask, kernel, Vector<float>.Zero), sum);
                     found -= mask;
                 }
                 float eta = _alpha * Lanes.Sum(sum);
                 _nbCount[s] = Vector.Dot(found, Vector<int>.One) - 1;
                 _seta[s] = eta;
+                _srho[s] = _tree.SM[s] / _sv0[s] * eta;
 
                 var info = PlanetMaterials.Get((PlanetLayer)_sl[s]);
                 float gamma = (float)info.Gamma;
@@ -544,7 +599,7 @@ namespace Artemis.Planetary
                 X[k] = _tree.SX[j]; Y[k] = _tree.SY[j]; Z[k] = _tree.SZ[j]; H[k] = _sh[j];
                 VX[k] = _svx[j]; VY[k] = _svy[j]; VZ[k] = _svz[j];
                 V0[k] = _sv0[j]; A[k] = _sA[j]; Sound[k] = _scs[j];
-                Rho[k] = M[j] / _sv0[j] * _seta[j]; Mass[k] = M[j];
+                Rho[k] = _srho[j]; Mass[k] = M[j];
             }
             for (int k = candidates; k < candidates + width; k++) { X[k] = Y[k] = Z[k] = 1e18f; H[k] = 0; }
             for (int k = candidates; k < candidates + width; k++)
@@ -557,18 +612,18 @@ namespace Artemis.Planetary
                 float vx = _svx[s], vy = _svy[s], vz = _svz[s], hi = _sh[s], ci = _scs[s];
                 Vector<float> px = new(_tree.SX[s]), py = new(_tree.SY[s]), pz = new(_tree.SZ[s]);
                 Vector<float> pvx = new(vx), pvy = new(vy), pvz = new(vz), vh = new(hi), v0 = new(_sv0[s]);
-                Vector<float> ai = new(_sA[s]), athi = new(_sAth[s]), sound = new(ci), rhoi = new(M[s] / _sv0[s] * _seta[s]);
+                Vector<float> ai = new(_sA[s]), athi = new(_sAth[s]), sound = new(ci), rhoi = new(_srho[s]);
                 Vector<float> sx = zero, sy = zero, sz = zero, sheat = zero, slowest = zero, heaviest = new(M[s]);
                 int all = _blockCount[s], used = all >= 0 ? all : (candidates + width - 1) / width;
                 var blocks = _blocks.AsSpan(s * MaxBlocks, MaxBlocks);
                 for (int b = 0; b < used; b++)
                 {
                     int k = (all >= 0 ? blocks[b] : b) * width;
-                    var dx = px - new Vector<float>(X, k);
-                    var dy = py - new Vector<float>(Y, k);
-                    var dz = pz - new Vector<float>(Z, k);
+                    var dx = px - Lanes.At(X, k);
+                    var dy = py - Lanes.At(Y, k);
+                    var dz = pz - Lanes.At(Z, k);
                     var r2 = Lanes.MulAdd(dx, dx, Lanes.MulAdd(dy, dy, dz * dz));
-                    var h = (new Vector<float>(H, k) + vh) * half;
+                    var h = (Lanes.At(H, k) + vh) * half;
                     var mask = Vector.LessThan(r2, h * h);
                     var inverse = one / h;
                     var t = Vector.Max(one - r2 * Lanes.InverseRoot(r2 + tiny) * inverse, zero);
@@ -576,19 +631,19 @@ namespace Artemis.Planetary
                     var w = slope * t * t * t * inverse2 * inverse2;
                     if (!flat) w *= inverse;
                     w = Vector.ConditionalSelect(mask, w, zero);
-                    heaviest = Vector.Max(heaviest, Vector.ConditionalSelect(mask, new Vector<float>(Mass, k), zero));
+                    heaviest = Vector.Max(heaviest, Vector.ConditionalSelect(mask, Lanes.At(Mass, k), zero));
 
-                    var vj = new Vector<float>(V0, k);
-                    var pressure = Lanes.MulAdd(ai, vj, new Vector<float>(A, k) * v0);
-                    var vr = Lanes.MulAdd(pvx - new Vector<float>(VX, k), dx, Lanes.MulAdd(pvy - new Vector<float>(VY, k), dy, (pvz - new Vector<float>(VZ, k)) * dz));
+                    var vj = Lanes.At(V0, k);
+                    var pressure = Lanes.MulAdd(ai, vj, Lanes.At(A, k) * v0);
+                    var vr = Lanes.MulAdd(pvx - Lanes.At(VX, k), dx, Lanes.MulAdd(pvy - Lanes.At(VY, k), dy, (pvz - Lanes.At(VZ, k)) * dz));
                     var vdg = vr * w;
                     var heat = athi * vj;
 
                     // Artificial viscosity between particles that approach.
                     var hs = half * h;
                     var mu = Vector.ConditionalSelect(mask, Vector.Min(hs * vr / Lanes.MulAdd(soft * hs, hs, r2), zero), zero);
-                    var c = half * (sound + new Vector<float>(Sound, k));
-                    var rho = half * (rhoi + new Vector<float>(Rho, k));
+                    var c = half * (sound + Lanes.At(Sound, k));
+                    var rho = half * (rhoi + Lanes.At(Rho, k));
                     var visc = rho * mu * (vBeta * mu - vAlpha * c) * v0 * vj;
                     pressure += visc;
                     heat = Lanes.MulAdd(half, visc, heat);

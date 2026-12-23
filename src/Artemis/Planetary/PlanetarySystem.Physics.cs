@@ -179,7 +179,7 @@ namespace Artemis.Planetary
                 var tangent = e2 * Math.Cos(a) - e1 * Math.Sin(a);
                 var v = b.Velocity + tangent * speed;
                 momentum += tangent * (speed * m);
-                AddParticle(b, b.Position + radial * (1.1 * b.Radius), v, ParticleDebris, m);
+                AddParticle(b, b.Position + radial * (1.1 * b.Radius), v, ParticleDebris, m, Mantle(b.Composition));
             }
             b.Velocity -= momentum / b.Mass;
             b.SpinPeriod *= 1.08;

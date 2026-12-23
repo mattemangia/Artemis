@@ -340,7 +340,7 @@ namespace Artemis.Tests
             Assert.True(moons[0].Mass > 5 * each, "largest " + moons[0].Mass / each);
             Assert.All(moons, b => Assert.InRange((b.Position - earth.Position).Magnitude, earth.Radius, 2e8));
             Assert.InRange(sys.TotalMass() / mass, 1 - 1e-9, 1 + 1e-9);
-            AssertConserved(sys, mass, momentum, n * each * 3000, 5e-4);
+            AssertConserved(sys, mass, momentum, n * each * 3000, 1e-9);
         }
     }
 }

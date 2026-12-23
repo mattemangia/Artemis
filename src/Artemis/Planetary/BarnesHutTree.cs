@@ -22,6 +22,8 @@ namespace Artemis.Planetary
             public float Cx, Cy, Cz, Mass, Size;
             /// <summary>Distance of the centre of mass from the middle of the box.</summary>
             public float Offset;
+            /// <summary>Largest reach of its particles, see <see cref="SetReach"/>.</summary>
+            public float Reach;
             public int Start, Count, FirstChild, ChildCount;
         }
 
@@ -124,7 +126,7 @@ namespace Artemis.Planetary
             GroupCount = 0;
             _nodeCount = 0;
             if (count == 0) return;
-            int padded = count + Vector<float>.Count;
+            int padded = count + Math.Max(4, Vector<float>.Count);
             if (SX.Length < padded)
             {
                 int cap = padded + padded / 4;
@@ -372,11 +374,11 @@ namespace Artemis.Planetary
                 var sx = Vector<float>.Zero; var sy = Vector<float>.Zero; var sz = Vector<float>.Zero; var sp = Vector<float>.Zero;
                 for (int k = 0; k < count; k += width)
                 {
-                    var dx = new Vector<float>(X, k) - px;
-                    var dy = new Vector<float>(Y, k) - py;
-                    var dz = new Vector<float>(Z, k) - pz;
+                    var dx = Lanes.At(X, k) - px;
+                    var dy = Lanes.At(Y, k) - py;
+                    var dz = Lanes.At(Z, k) - pz;
                     var inv = Lanes.InverseRootFast(Lanes.MulAdd(dx, dx, Lanes.MulAdd(dy, dy, Lanes.MulAdd(dz, dz, veps))));
-                    var mi = new Vector<float>(M, k) * inv;
+                    var mi = Lanes.At(M, k) * inv;
                     var mi3 = mi * inv * inv;
                     sx = Lanes.MulAdd(dx, mi3, sx); sy = Lanes.MulAdd(dy, mi3, sy); sz = Lanes.MulAdd(dz, mi3, sz); sp += mi;
                 }
@@ -387,9 +389,27 @@ namespace Artemis.Planetary
             }
         }
 
-        /// <summary>Collects the sorted indices and positions of all particles inside the box.</summary>
+        /// <summary>Notes in every node the largest reach (kernel support) of its particles, for <see cref="QueryNear"/>.</summary>
         [MethodImpl(Lanes.Optimized)]
-        internal void QueryBox(Vector3 min, Vector3 max, Scratch list)
+        internal void SetReach(float[] reach)
+        {
+            // Children come after their parent.
+            for (int k = _nodeCount - 1; k >= 0; k--)
+            {
+                ref var n = ref _nodes[k];
+                float r = 0;
+                if (n.ChildCount == 0) for (int s = n.Start; s < n.Start + n.Count; s++) r = Math.Max(r, reach[s]);
+                else for (int c = 0; c < n.ChildCount; c++) r = Math.Max(r, _nodes[n.FirstChild + c].Reach);
+                n.Reach = r;
+            }
+        }
+
+        /// <summary>
+        /// Collects the sorted indices and positions of all particles that may lie within the mean of the two
+        /// reaches from one inside the box, given the largest reach there.
+        /// </summary>
+        [MethodImpl(Lanes.Optimized)]
+        internal void QueryNear(Vector3 min, Vector3 max, float reach, Scratch list)
         {
             list.Count = 0;
             if (_nodeCount == 0) return;
@@ -399,18 +419,31 @@ namespace Artemis.Planetary
             while (top > 0)
             {
                 ref var n = ref _nodes[stack[--top]];
-                if (n.MinX > max.X || n.MaxX < min.X || n.MinY > max.Y || n.MaxY < min.Y || n.MinZ > max.Z || n.MaxZ < min.Z) continue;
+                float dx = Math.Max(Math.Max(n.MinX - max.X, min.X - n.MaxX), 0);
+                float dy = Math.Max(Math.Max(n.MinY - max.Y, min.Y - n.MaxY), 0);
+                float dz = Math.Max(Math.Max(n.MinZ - max.Z, min.Z - n.MaxZ), 0);
+                // A little more than needed, so that rounding loses nobody.
+                float r = 0.50001f * (reach + n.Reach), r2 = r * r;
+                if (dx * dx + dy * dy + dz * dz > r2) continue;
                 if (n.ChildCount == 0)
                 {
-                    list.EnsureRoom(n.Count);
+                    list.EnsureRoom(n.Count + 4);
+                    int length = Lanes.Near(SX, SY, SZ, n.Start, n.Count, min, max, r2, list.X, list.Y, list.Z, list.Index, list.Count);
+                    if (length >= 0)
+                    {
+                        list.Count = length;
+                        continue;
+                    }
                     for (int s = n.Start; s < n.Start + n.Count; s++)
                     {
-                        // Written in any case and kept only if inside: about half are, which no branch can guess.
+                        // Written in any case and kept only if near: about half are, which no branch can guess.
                         float x = SX[s], y = SY[s], z = SZ[s];
                         int k = list.Count;
                         list.Index[k] = s; list.X[k] = x; list.Y[k] = y; list.Z[k] = z;
-                        bool inside = x >= min.X & x <= max.X & y >= min.Y & y <= max.Y & z >= min.Z & z <= max.Z;
-                        list.Count = k + (inside ? 1 : 0);
+                        float ex = Math.Max(Math.Max(x - max.X, min.X - x), 0);
+                        float ey = Math.Max(Math.Max(y - max.Y, min.Y - y), 0);
+                        float ez = Math.Max(Math.Max(z - max.Z, min.Z - z), 0);
+                        list.Count = k + (ex * ex + ey * ey + ez * ez <= r2 ? 1 : 0);
                     }
                 }
                 else

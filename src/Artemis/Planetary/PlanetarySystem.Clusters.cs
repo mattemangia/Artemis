@@ -308,10 +308,10 @@ namespace Artemis.Planetary
 
         private bool FrameLimited => FrameBudgetMilliseconds > 0 && !BlockingPreparation;
 
-        private double ClusterStep(double dt, int budget, out int cost)
+        private double ClusterStep(double dt, int budget, double spentMs, out int cost)
         {
             int allowed = Math.Max(1, Math.Min(budget, ClusterSubSteps));
-            if (FrameLimited) allowed = Math.Max(1, Math.Min(allowed, (int)(FrameBudgetMilliseconds / _subStepMs)));
+            if (FrameLimited) allowed = Math.Max(1, Math.Min(allowed, (int)((FrameBudgetMilliseconds - spentMs) / _subStepMs)));
             var clock = System.Diagnostics.Stopwatch.StartNew();
             int taken = 0;
             foreach (var c in _clusters)
@@ -440,6 +440,8 @@ namespace Artemis.Planetary
                 return;
             }
             var absorb = new bool[clumps.Count];
+            var touching = new bool[clumps.Count];
+            touching[0] = true;
             for (int i = 0; i < clumps.Count; i++)
             {
                 index[i] = -1;
@@ -453,6 +455,7 @@ namespace Artemis.Planetary
                     if (r.Magnitude < contact || (v.MagnitudeSquared / 2 < gm / r.Magnitude && Kepler.Periapsis(gm, r, v) < contact))
                     {
                         absorb[i] = true;
+                        touching[i] = r.Magnitude < contact;
                         continue;
                     }
                 }
@@ -478,7 +481,7 @@ namespace Artemis.Planetary
             }
 
             // Loose material: onto a body, or into orbit as particles.
-            var loose = new List<(Vector3D, Vector3D, double)>();
+            var loose = new List<(Vector3D, Vector3D, double, Composition)>();
             var mainPosition = main.Position;
             var mainVelocity = main.Velocity;
             double mu = G * main.Mass, radius = main.Radius, mainMass = main.Mass;
@@ -488,7 +491,7 @@ namespace Artemis.Planetary
             for (int p = 0; p < sim.Count; p++)
             {
                 if (index[of[p]] >= 0) continue;
-                sim.GetParticleState(p, out var x, out var v, out double m, out _);
+                sim.GetParticleState(p, out var x, out var v, out double m, out var layer);
                 var r = x - mainPosition;
                 var w = v - mainVelocity;
                 bool bound = w.MagnitudeSquared / 2 < mu / r.Magnitude;
@@ -498,12 +501,20 @@ namespace Artemis.Planetary
                     accretedMomentum += v * m;
                     accretedCentre += x * m;
                 }
-                else loose.Add((x, v, m));
+                else loose.Add((x, v, m, Material(layer)));
             }
             main.Position = accretedCentre / total;
             main.Velocity = accretedMomentum / total;
             main.Mass = total;
             if (main.Kind != BodyKind.Star) main.Radius *= Math.Pow(total / mainMass, 1.0 / 3.0);
+            sim.Shape(main, of, touching);
+            for (int i = 1; i < clumps.Count; i++)
+            {
+                if (index[i] < 0) continue;
+                var alone = new bool[clumps.Count];
+                alone[i] = true;
+                sim.Shape(bodies[index[i]], of, alone);
+            }
 
             int at = _bodies.IndexOf(proxy);
             RehostParticles(proxy, proxy, true);
@@ -519,12 +530,12 @@ namespace Artemis.Planetary
 
             // Unbound material orbits the central body of the system.
             var central = Central ?? main;
-            foreach (var (x, v, m) in loose)
+            foreach (var (x, v, m, material) in loose)
             {
                 var r = x - main.Position;
                 var w = v - main.Velocity;
                 bool bound = w.MagnitudeSquared / 2 < G * main.Mass / r.Magnitude;
-                AddParticle(bound ? main : central, x, v, main.Kind == BodyKind.Star ? ParticleEjecta : ParticleDebris, m);
+                AddParticle(bound ? main : central, x, v, main.Kind == BodyKind.Star ? ParticleEjecta : ParticleDebris, m, material);
             }
             _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = main, Position = main.Position });
         }
@@ -544,8 +555,8 @@ namespace Artemis.Planetary
             Detach(proxy, host);
             for (int p = 0; p < sim.Count; p++)
             {
-                sim.GetParticleState(p, out var x, out var v, out double m, out _);
-                AddParticle(host, x, v, cluster.Sources[0].Kind == BodyKind.Star ? ParticleEjecta : ParticleDebris, m);
+                sim.GetParticleState(p, out var x, out var v, out double m, out var layer);
+                AddParticle(host, x, v, cluster.Sources[0].Kind == BodyKind.Star ? ParticleEjecta : ParticleDebris, m, Material(layer));
             }
             _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = host, Impactor = proxy, Position = proxy.Position });
         }
@@ -564,6 +575,7 @@ namespace Artemis.Planetary
                 V = new ReadOnlySpan<Vector3D>(_pv, 0, ParticleCount).ToArray(),
                 A = new ReadOnlySpan<Vector3D>(_pa, 0, ParticleCount).ToArray(),
                 Mass = ParticleMass.ToArray(), Group = ParticleGroup.ToArray(),
+                Mix = new ReadOnlySpan<Composition>(_mix, 0, ParticleCount).ToArray(),
                 Host = new int[ParticleCount],
             };
             foreach (var b in _bodies) { var c = b.Clone(); c.IsCluster = b.IsCluster; s.Bodies.Add(c); }
@@ -592,7 +604,7 @@ namespace Artemis.Planetary
             for (int i = 0; i < s.Count && _bodies.Count > 0; i++)
             {
                 var host = s.Host[i] >= 0 ? _bodies[s.Host[i]] : _bodies[0];
-                AddParticle(host, host.Position, host.Velocity, s.Group[i], s.Mass[i]);
+                AddParticle(host, host.Position, host.Velocity, s.Group[i], s.Mass[i], s.Mix[i]);
                 _pr[i] = s.R[i]; _pv[i] = s.V[i]; _pa[i] = s.A[i]; _last[i] = s.Last[i];
             }
             foreach (var (proxy, cluster, snapshot, age, sources) in s.Clusters)
@@ -619,6 +631,7 @@ namespace Artemis.Planetary
         internal Vector3D[] Last = Array.Empty<Vector3D>(), R = Array.Empty<Vector3D>(), V = Array.Empty<Vector3D>(), A = Array.Empty<Vector3D>();
         internal double[] Mass = Array.Empty<double>();
         internal byte[] Group = Array.Empty<byte>();
+        internal Composition[] Mix = Array.Empty<Composition>();
         internal int[] Host = Array.Empty<int>();
         internal readonly List<CelestialBody> Bodies = new();
         internal readonly List<(int, ImpactCluster, ImpactSnapshot, double, List<CelestialBody>)> Clusters = new();

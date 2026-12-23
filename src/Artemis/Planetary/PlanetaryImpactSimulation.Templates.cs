@@ -243,7 +243,7 @@ namespace Artemis.Planetary
             var spin = body.SpinPeriod == 0 ? Vector3D.Zero : body.SpinAxis.Normalized * (2 * Math.PI / body.SpinPeriod * _tu);
             if (Dimensions == 2) { offset.Z = 0; drift.Z = 0; spin = new Vector3D(0, 0, spin.Z); }
             double volume = Math.Pow(_lu, Dimensions), pressure = _mu * _vu * _vu / volume, softest = 0;
-            var shape = ShapeOf?.Invoke(body);
+            var shape = ShapeOf != null ? ShapeOf(body) : BodyOutline.Of(body);
             double mean = shape != null ? MeanFactor(shape, Dimensions) : 1, cx = 0, cy = 0, cz = 0, total = 0;
             for (int i = 0; i < t.Count; i++)
             {

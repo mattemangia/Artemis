@@ -187,13 +187,13 @@ namespace Artemis.Planetary
                 if (dt >= remaining) dt = remaining;
                 else if (2 * dt > remaining) dt = remaining / 2;
                 int cost = 1;
-                if (_clusters.Count > 0) dt = ClusterStep(dt, budget, out cost);
+                if (_clusters.Count > 0) dt = ClusterStep(dt, budget, clock.Elapsed.TotalMilliseconds, out cost);
                 Step(dt);
                 done += dt;
                 budget -= cost;
                 if (remaining == dt) break;
             }
-            FlushParticles();
+            if (_particleLag >= Math.Min(ParticleStep, ParticleLagLimit())) FlushParticles();
             return done;
         }
 
@@ -517,7 +517,7 @@ namespace Artemis.Planetary
             if (ImpactBehavior != GiantImpactBehavior.Simulate) return false;
             bool sa = a.Kind == BodyKind.Star || a.Kind == BodyKind.BlackHole, sb = b.Kind == BodyKind.Star || b.Kind == BodyKind.BlackHole;
             if (sa != sb || a.Kind == BodyKind.BlackHole || b.Kind == BodyKind.BlackHole) return false;
-            if (Math.Max(a.Radius, b.Radius) < SmallBody) return false;
+            if (Math.Max(a.Radius, b.Radius) < SmallBody || Embryos(a, b)) return false;
             return Math.Min(a.Mass, b.Mass) >= GiantImpactMassRatio * Math.Max(a.Mass, b.Mass);
         }
 
@@ -548,6 +548,13 @@ namespace Artemis.Planetary
 
             bool absorbing = big.Kind == BodyKind.BlackHole || big.Stage == StellarStage.NeutronStar
                 || (big.Kind == BodyKind.Star && small.Kind != BodyKind.Star);
+            if (Embryos(big, small))
+            {
+                ev.Kind = PlanetaryEventKind.Merge;
+                _events.Add(ev);
+                Merge(big, small);
+                return true;
+            }
             if (!absorbing && small.Mass >= GiantImpactMassRatio * big.Mass && big.Radius >= SmallBody)
             {
                 ev.Kind = PlanetaryEventKind.GiantImpact;
@@ -614,7 +621,7 @@ namespace Artemis.Planetary
                 // Launch within the crater, not 45 degrees away around the planet.
                 double angle = Math.Min(0.1, crater.AngularRadius) * from;
                 var radial = dir * Math.Cos(angle) + outward * Math.Sin(angle);
-                AddParticle(body, body.Position + radial * (body.Radius * 1.00001), velocity, ParticleDebris, m);
+                AddParticle(body, body.Position + radial * (body.Radius * 1.00001), velocity, ParticleDebris, m, Mantle(body.Composition));
             }
             // Preserve absolute particle velocities when the remnant recoils.
             RehostParticles(body, body, true);
@@ -753,6 +760,7 @@ namespace Artemis.Planetary
             target.SurfaceTemperature = main.SurfaceTemperature;
             target.CoreTemperature = main.CoreTemperature;
             target.Craters.Clear();
+            target.Outline = null;
             RehostParticles(target, target, false);
             for (int i = 1; i < remnants.Count; i++) Add(remnants[i].Clone());
         }

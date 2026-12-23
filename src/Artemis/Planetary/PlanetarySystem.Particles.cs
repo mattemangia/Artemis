@@ -18,6 +18,9 @@ namespace Artemis.Planetary
         /// <summary>Particle group: stellar ejecta.</summary>
         public const byte ParticleEjecta = 4;
 
+        /// <summary>Particle group: comets, lumps of ice and dust on long orbits.</summary>
+        public const byte ParticleComet = 5;
+
         /// <summary>Largest step of the particles (their Kepler motion is exact).</summary>
         public double ParticleStep { get; set; } = 3 * Kepler.Day;
 
@@ -32,6 +35,7 @@ namespace Artemis.Planetary
         private CelestialBody?[] _sink = Array.Empty<CelestialBody?>();
         private double[] _pm = Array.Empty<double>();
         private byte[] _group = Array.Empty<byte>();
+        private Composition[] _mix = Array.Empty<Composition>();   // what massive particles are made of
         private float[] _px = Array.Empty<float>(), _py = Array.Empty<float>(), _pz = Array.Empty<float>();
         private double _particleLag;
         private bool _particleDirty;
@@ -54,27 +58,33 @@ namespace Artemis.Planetary
         }
 
         /// <summary>Adds a particle with an absolute state, orbiting <paramref name="host"/>.</summary>
-        public void AddParticle(CelestialBody host, Vector3D position, Vector3D velocity, byte group = 0, double mass = 0)
+        public void AddParticle(CelestialBody host, Vector3D position, Vector3D velocity, byte group = 0, double mass = 0,
+            Composition? composition = null)
         {
             if (ParticleCount == _pr.Length)
             {
                 int cap = Math.Max(1024, ParticleCount * 2);
                 Array.Resize(ref _pr, cap); Array.Resize(ref _pv, cap); Array.Resize(ref _pa, cap); Array.Resize(ref _last, cap); Array.Resize(ref _direct, cap);
                 Array.Resize(ref _host, cap); Array.Resize(ref _sink, cap); Array.Resize(ref _pm, cap);
-                Array.Resize(ref _group, cap);
+                Array.Resize(ref _group, cap); Array.Resize(ref _mix, cap);
                 Array.Resize(ref _px, cap); Array.Resize(ref _py, cap); Array.Resize(ref _pz, cap);
             }
             int i = ParticleCount++;
-            _pr[i] = position - host.Position;
             _pv[i] = velocity - host.Velocity;
+            // The others are this much behind: they will be moved together.
+            _pr[i] = position - host.Position - _pv[i] * _particleLag;
             _pa[i] = Vector3D.Zero;
             _host[i] = host;
             _sink[i] = null;
             _pm[i] = mass;
             _group[i] = group;
+            _mix[i] = composition ?? Composition.For(group == ParticleEjecta ? BodyKind.Star : group == ParticleKuiper || group == ParticleRing || group == ParticleComet ? BodyKind.Comet : BodyKind.Asteroid);
             _last[i] = velocity;
             _particleDirty = true;
         }
+
+        /// <summary>What a particle is made of.</summary>
+        public Composition ParticleComposition(int index) => _mix[index];
 
         /// <summary>User deletion of all particles.</summary>
         public void ClearParticles() => ParticleCount = 0;
@@ -83,7 +93,7 @@ namespace Artemis.Planetary
         public void GetParticle(int index, out Vector3D position, out Vector3D velocity)
         {
             var h = _host[index];
-            position = _pr[index] + (h?.Position ?? Vector3D.Zero);
+            position = _pr[index] + _pv[index] * _particleLag + (h?.Position ?? Vector3D.Zero);
             velocity = _pv[index] + (h?.Velocity ?? Vector3D.Zero);
         }
 
@@ -92,7 +102,7 @@ namespace Artemis.Planetary
             for (int i = 0; i < ParticleCount; i++)
             {
                 var h = _host[i];
-                var p = _pr[i] + (h?.Position ?? Vector3D.Zero);
+                var p = _pr[i] + _pv[i] * _particleLag + (h?.Position ?? Vector3D.Zero);
                 _px[i] = (float)p.X; _py[i] = (float)p.Y; _pz[i] = (float)p.Z;
             }
             _particleDirty = false;
@@ -162,6 +172,18 @@ namespace Artemis.Planetary
         private double _particleDt;
         private const int Chunk = 512;
 
+        // A collision advances by tenths of a second: moving thousands of asteroids along their orbits after
+        // each would cost as much as the collision. Until this much time has passed a straight line is right
+        // to about a hundred thousandth of the radius of the body they circle, however close.
+        private double ParticleLagLimit()
+        {
+            if (_clusters.Count == 0) return 0;
+            double quickest = double.MaxValue;
+            foreach (var b in _bodies)
+                quickest = Math.Min(quickest, b.Radius * b.Radius * b.Radius / (G * b.Mass + 1e-30));
+            return 0.005 * Math.Sqrt(quickest);
+        }
+
         private void FlushParticles()
         {
             if (ParticleCount == 0 || _particleLag <= 0) { _particleLag = 0; return; }
@@ -220,7 +242,7 @@ namespace Artemis.Planetary
                     {
                         double total = sink.Mass + _pm[i];
                         sink.Velocity = (sink.Velocity * sink.Mass + _last[i] * _pm[i]) / total;
-                        sink.Mass = total;
+                        if (!Grow(sink, _pm[i], _mix[i], 0)) sink.Mass = total;
                         if (IsCompact(sink)) { sink.AccretedMass += _pm[i]; AccretedMass += _pm[i]; }
                     }
                     continue;
@@ -238,7 +260,7 @@ namespace Artemis.Planetary
                 if (n != i)
                 {
                     _pr[n] = _pr[i]; _pv[n] = _pv[i]; _pa[n] = _pa[i]; _last[n] = _last[i]; _host[n] = _host[i];
-                    _pm[n] = _pm[i]; _group[n] = _group[i]; _sink[n] = null;
+                    _pm[n] = _pm[i]; _group[n] = _group[i]; _mix[n] = _mix[i]; _sink[n] = null;
                 }
                 n++;
             }
@@ -311,7 +333,7 @@ namespace Artemis.Planetary
                 Vector3D o;
                 do o = new Vector3D(rnd.NextDouble() * 2 - 1, rnd.NextDouble() * 2 - 1, flat ? 0 : rnd.NextDouble() * 2 - 1);
                 while (o.MagnitudeSquared > 1);
-                AddParticle(primary, body.Position + o * body.Radius, body.Velocity, ParticleDebris, m);
+                AddParticle(primary, body.Position + o * body.Radius, body.Velocity, ParticleDebris, m, body.Composition);
             }
         }
     }

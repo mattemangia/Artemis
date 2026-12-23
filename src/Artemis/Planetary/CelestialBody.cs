@@ -173,6 +173,8 @@ namespace Artemis.Planetary
         public uint AtmosphereColor { get; set; }
         /// <summary>Outer ring radius in metres, 0 if the body has no visual ring.</summary>
         public double RingRadius { get; set; }
+        /// <summary>Shape a small body kept from the collision it was born in, null = none known (its look decides).</summary>
+        public BodyOutline? Outline { get; set; }
         /// <summary>Craters, oldest first.</summary>
         public List<Crater> Craters { get; } = new();
         /// <summary>Past positions, oldest first.</summary>
@@ -293,7 +295,7 @@ namespace Artemis.Planetary
                 CoreTemperature = CoreTemperature, Albedo = Albedo, Greenhouse = Greenhouse, MagneticField = MagneticField,
                 Color = Color, Color2 = Color2, AtmosphereColor = AtmosphereColor, RingRadius = RingRadius,
                 Primary = Primary, TidalDisruption = TidalDisruption, Stage = Stage, Age = Age, Luminosity = Luminosity,
-                Irradiance = Irradiance, State = State, AccretedMass = AccretedMass, SurfaceModel = SurfaceModel, InitialVolatiles = InitialVolatiles, GravityMultiplier = GravityMultiplier,
+                Irradiance = Irradiance, State = State, AccretedMass = AccretedMass, SurfaceModel = SurfaceModel, InitialVolatiles = InitialVolatiles, Outline = Outline, GravityMultiplier = GravityMultiplier,
             };
             foreach (var c in Craters) b.Craters.Add(c.Clone());
             return b;
@@ -317,6 +319,8 @@ namespace Artemis.Planetary
         Supernova,
         /// <summary>A star changed life stage.</summary>
         StageChanged,
+        /// <summary>A body that gathered its surroundings has become a planet.</summary>
+        PlanetFormed,
     }
 
     /// <summary>Event raised by a <see cref="PlanetarySystem"/>.</summary>
