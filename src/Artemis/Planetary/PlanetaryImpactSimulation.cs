@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Threading.Tasks;
@@ -15,7 +16,6 @@ namespace Artemis.Planetary
     /// </summary>
     public sealed partial class PlanetaryImpactSimulation
     {
-        private const int MaxNeighbours = 128;
         private const float Support = 2.2f;      // kernel support in particle spacings
 
         /// <summary>2 (z locked to 0) or 3.</summary>
@@ -337,7 +337,13 @@ namespace Artemis.Planetary
         private float[] _seta = Array.Empty<float>(), _sA = Array.Empty<float>(), _sAth = Array.Empty<float>(), _scs = Array.Empty<float>();
         private float[] _sdu = Array.Empty<float>(), _sdt = Array.Empty<float>();
         private byte[] _sl = Array.Empty<byte>();
-        private int[] _nb = Array.Empty<int>(), _nbCount = Array.Empty<int>();
+        private int[] _nbCount = Array.Empty<int>();
+        // Per particle, the vectors of candidates of its group that hold a neighbour: found with the density,
+        // used again for the forces. The tree does not change in between, so the candidates are the same.
+        private const int MaxBlocks = 96;
+        private ushort[] _blocks = Array.Empty<ushort>();
+        private int[] _blockCount = Array.Empty<int>();
+        private (int[] Index, int Count)[] _near = Array.Empty<(int[], int)>();
         private float _hMax, _dtStable;
         private Action<int>? _densityJob, _forceJob;
 
@@ -353,7 +359,13 @@ namespace Artemis.Planetary
                 _sax = new float[cap]; _say = new float[cap]; _saz = new float[cap]; _sphi = new float[cap];
                 _seta = new float[cap]; _sA = new float[cap]; _sAth = new float[cap]; _scs = new float[cap];
                 _sdu = new float[cap]; _sdt = new float[cap]; _sl = new byte[cap];
-                _nb = new int[cap * MaxNeighbours]; _nbCount = new int[cap];
+                _nbCount = new int[cap]; _blocks = new ushort[cap * MaxBlocks]; _blockCount = new int[cap];
+            }
+            if (_near.Length < _tree.GroupCount)
+            {
+                int had = _near.Length;
+                Array.Resize(ref _near, _tree.GroupCount + _tree.GroupCount / 4);
+                for (int g = had; g < _near.Length; g++) _near[g].Index = Array.Empty<int>();
             }
             _hMax = 0;
             var order = _tree.Order;
@@ -403,58 +415,90 @@ namespace Artemis.Planetary
             for (int s = 0; s < n; s++) { _sax[s] -= x; _say[s] -= y; _saz[s] -= z; }
         }
 
+        // Particles near enough to a group to touch any of it, followed by lanes far away from everything.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private BarnesHutTree.Scratch Candidates(int group, int start, int count, int columns)
+        {
+            _tree.GetGroupBounds(group, out var min, out var max);
+            float hg = 0;
+            for (int s = start; s < start + count; s++) hg = Math.Max(hg, _sh[s]);
+            var grow = new Vector3(0.5f * (hg + _hMax));
+            var list = BarnesHutTree.ThreadScratch;
+            _tree.QueryBox(min - grow, max + grow, list);
+            int width = Vector<float>.Count;
+            list.EnsureRoom(width);
+            list.EnsureColumns(columns);
+            for (int k = 0; k < list.Count; k++) list.M[k] = _sh[list.Index[k]];
+            for (int k = list.Count; k < list.Count + width; k++) { list.X[k] = list.Y[k] = list.Z[k] = 1e18f; list.M[k] = 0; }
+            return list;
+        }
+
+        // Needed at full speed from the first step of the first collision.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void DensityGroup(int group)
         {
             _tree.GroupGravity(group, _g, _softening, _sax, _say, _saz, _sphi);
             _tree.GetGroup(group, out int start, out int count);
-            _tree.GetGroupBounds(group, out var min, out var max);
-            float hg = 0;
-            for (int s = start; s < start + count; s++) hg = Math.Max(hg, _sh[s]);
-            float reach = 0.5f * (hg + _hMax);
-            var grow = new Vector3(reach);
-            var list = BarnesHutTree.ThreadScratch;
-            _tree.QueryBox(min - grow, max + grow, list);
-            int width = Vector<float>.Count;
-            int candidates = list.Count;
-            list.EnsureRoom(width);
-            for (int k = 0; k < candidates; k++) list.M[k] = _sh[list.Index[k]];
-            // Padding lanes are far away.
-            for (int k = candidates; k < candidates + width; k++) { list.X[k] = list.Y[k] = list.Z[k] = 1e18f; list.M[k] = 0; }
+            var list = Candidates(group, start, count, 1);
+            ref var near = ref _near[group];
+            if (near.Index.Length < list.Count) near.Index = new int[list.Count + list.Count / 4 + 16];
+            Array.Copy(list.Index, near.Index, list.Count);
+            near.Count = list.Count;
+            int width = Vector<float>.Count, candidates = list.Count;
+            float[] X = list.X, Y = list.Y, Z = list.Z, H = list.M, V0 = list.Extra[0];
+            for (int k = 0; k < candidates; k++) V0[k] = _sv0[list.Index[k]];
+            for (int k = candidates; k < candidates + width; k++) V0[k] = 0;
 
             bool flat = Dimensions == 2;
+            Span<ushort> blocks = candidates < 8192 ? stackalloc ushort[candidates / width + 1] : new ushort[candidates / width + 1];
             var half = new Vector<float>(0.5f);
+            var one = Vector<float>.One;
+            var four = new Vector<float>(4f);
+            // Keeps the root finite where a particle meets itself.
+            var tiny = new Vector<float>(1e-24f);
             for (int s = start; s < start + count; s++)
             {
                 var px = new Vector<float>(_tree.SX[s]);
                 var py = new Vector<float>(_tree.SY[s]);
                 var pz = new Vector<float>(_tree.SZ[s]);
-                float hi = _sh[s];
-                var vh = new Vector<float>(hi);
-                float self = flat ? _alpha / (hi * hi) : _alpha / (hi * hi * hi);
-                float eta = _sv0[s] * self;
-                int found = 0, at = s * MaxNeighbours;
-                for (int k = 0; k < candidates; k += width)
+                var vh = new Vector<float>(_sh[s]);
+                var sum = Vector<float>.Zero;
+                var found = Vector<int>.Zero;
+                int used = 0;
+                // Which vectors matter is unpredictable: noting them down without a branch is the fast way.
+                for (int b = 0; b * width < candidates; b++)
                 {
-                    var dx = new Vector<float>(list.X, k) - px;
-                    var dy = new Vector<float>(list.Y, k) - py;
-                    var dz = new Vector<float>(list.Z, k) - pz;
-                    var r2 = dx * dx + dy * dy + dz * dz;
-                    var hij = (new Vector<float>(list.M, k) + vh) * half;
-                    var mask = Vector.LessThan(r2, hij * hij);
-                    if (Vector.EqualsAll(mask, Vector<int>.Zero)) continue;
-                    for (int l = 0; l < width; l++)
-                    {
-                        if (mask[l] == 0) continue;
-                        int j = list.Index[k + l];
-                        if (j == s) continue;
-                        float h = 0.5f * (hi + _sh[j]);
-                        float q = (float)Math.Sqrt(r2[l]) / h;
-                        float t = 1 - q, t2 = t * t;
-                        eta += _sv0[j] * (flat ? _alpha / (h * h) : _alpha / (h * h * h)) * t2 * t2 * (4 * q + 1);
-                        if (found < MaxNeighbours) _nb[at + found++] = j;
-                    }
+                    int k = b * width;
+                    var dx = new Vector<float>(X, k) - px;
+                    var dy = new Vector<float>(Y, k) - py;
+                    var dz = new Vector<float>(Z, k) - pz;
+                    var h = (new Vector<float>(H, k) + vh) * half;
+                    blocks[used] = (ushort)b;
+                    used += Vector.LessThanAny(Lanes.MulAdd(dx, dx, Lanes.MulAdd(dy, dy, dz * dz)), h * h) ? 1 : 0;
                 }
-                _nbCount[s] = found;
+                _blockCount[s] = used <= MaxBlocks ? used : -1;
+                if (used <= MaxBlocks) blocks.Slice(0, used).CopyTo(_blocks.AsSpan(s * MaxBlocks));
+                for (int b = 0; b < used; b++)
+                {
+                    int k = blocks[b] * width;
+                    var dx = new Vector<float>(X, k) - px;
+                    var dy = new Vector<float>(Y, k) - py;
+                    var dz = new Vector<float>(Z, k) - pz;
+                    var r2 = Lanes.MulAdd(dx, dx, Lanes.MulAdd(dy, dy, dz * dz));
+                    var h = (new Vector<float>(H, k) + vh) * half;
+                    var mask = Vector.LessThan(r2, h * h);
+                    var inverse = one / h;
+                    var q = r2 * Lanes.InverseRoot(r2 + tiny) * inverse;
+                    var t = one - q;
+                    var t2 = t * t;
+                    var kernel = t2 * t2 * Lanes.MulAdd(four, q, one) * inverse * inverse;
+                    if (!flat) kernel *= inverse;
+                    // The particle itself is among them, at distance zero.
+                    sum = Lanes.MulAdd(new Vector<float>(V0, k), Vector.ConditionalSelect(mask, kernel, Vector<float>.Zero), sum);
+                    found -= mask;
+                }
+                float eta = _alpha * Lanes.Sum(sum);
+                _nbCount[s] = Vector.Dot(found, Vector<int>.One) - 1;
                 _seta[s] = eta;
 
                 var info = PlanetMaterials.Get((PlanetLayer)_sl[s]);
@@ -478,53 +522,88 @@ namespace Artemis.Planetary
             return (float)Math.Pow(x, gamma);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void ForceGroup(int group)
         {
             _tree.GetGroup(group, out int start, out int count);
             bool flat = Dimensions == 2;
-            float[] X = _tree.SX, Y = _tree.SY, Z = _tree.SZ, M = _tree.SM;
+            float[] M = _tree.SM;
             float alpha = ViscosityAlpha, beta = ViscosityBeta;
+            var list = BarnesHutTree.ThreadScratch;
+            var near = _near[group].Index;
+            int width = Vector<float>.Count, candidates = _near[group].Count;
+            list.Count = 0;
+            list.EnsureRoom(candidates + width);
+            list.EnsureColumns(8);
+            float[] X = list.X, Y = list.Y, Z = list.Z, H = list.M;
+            float[] VX = list.Extra[0], VY = list.Extra[1], VZ = list.Extra[2], V0 = list.Extra[3], A = list.Extra[4];
+            float[] Sound = list.Extra[5], Rho = list.Extra[6], Mass = list.Extra[7];
+            for (int k = 0; k < candidates; k++)
+            {
+                int j = near[k];
+                X[k] = _tree.SX[j]; Y[k] = _tree.SY[j]; Z[k] = _tree.SZ[j]; H[k] = _sh[j];
+                VX[k] = _svx[j]; VY[k] = _svy[j]; VZ[k] = _svz[j];
+                V0[k] = _sv0[j]; A[k] = _sA[j]; Sound[k] = _scs[j];
+                Rho[k] = M[j] / _sv0[j] * _seta[j]; Mass[k] = M[j];
+            }
+            for (int k = candidates; k < candidates + width; k++) { X[k] = Y[k] = Z[k] = 1e18f; H[k] = 0; }
+            for (int k = candidates; k < candidates + width; k++)
+                VX[k] = VY[k] = VZ[k] = V0[k] = A[k] = Sound[k] = Rho[k] = Mass[k] = 0;
+
+            Vector<float> zero = Vector<float>.Zero, one = Vector<float>.One, half = new(0.5f), tiny = new(1e-24f);
+            Vector<float> slope = new(-20 * _alpha), vAlpha = new(alpha), vBeta = new(beta), soft = new(0.01f);
             for (int s = start; s < start + count; s++)
             {
-                float x = X[s], y = Y[s], z = Z[s], vx = _svx[s], vy = _svy[s], vz = _svz[s];
-                float hi = _sh[s], v0 = _sv0[s], ai = _sA[s], athi = _sAth[s], ci = _scs[s], rhoi = M[s] / v0 * _seta[s];
-                float fx = 0, fy = 0, fz = 0, heat = 0, muMax = 0, heavy = 1;
-                int end = s * MaxNeighbours + _nbCount[s];
-                for (int k = s * MaxNeighbours; k < end; k++)
+                float vx = _svx[s], vy = _svy[s], vz = _svz[s], hi = _sh[s], ci = _scs[s];
+                Vector<float> px = new(_tree.SX[s]), py = new(_tree.SY[s]), pz = new(_tree.SZ[s]);
+                Vector<float> pvx = new(vx), pvy = new(vy), pvz = new(vz), vh = new(hi), v0 = new(_sv0[s]);
+                Vector<float> ai = new(_sA[s]), athi = new(_sAth[s]), sound = new(ci), rhoi = new(M[s] / _sv0[s] * _seta[s]);
+                Vector<float> sx = zero, sy = zero, sz = zero, sheat = zero, slowest = zero, heaviest = new(M[s]);
+                int all = _blockCount[s], used = all >= 0 ? all : (candidates + width - 1) / width;
+                var blocks = _blocks.AsSpan(s * MaxBlocks, MaxBlocks);
+                for (int b = 0; b < used; b++)
                 {
-                    int j = _nb[k];
-                    float dx = x - X[j], dy = y - Y[j], dz = z - Z[j];
-                    float r2 = dx * dx + dy * dy + dz * dz;
-                    float h = 0.5f * (hi + _sh[j]);
-                    float t = 1 - (float)Math.Sqrt(r2) / h;
-                    if (t <= 0) continue;
-                    float h2 = h * h;
-                    float ratio = M[j] / M[s];
-                    if (ratio > heavy) heavy = ratio;
-                    float w = -20 * _alpha * t * t * t / (flat ? h2 * h2 : h2 * h2 * h);
-                    float gx = w * dx, gy = w * dy, gz = w * dz;
-                    float vj = _sv0[j];
-                    float pressure = ai * vj + _sA[j] * v0;
-                    float vdg = (vx - _svx[j]) * gx + (vy - _svy[j]) * gy + (vz - _svz[j]) * gz;
-                    float vr = (vx - _svx[j]) * dx + (vy - _svy[j]) * dy + (vz - _svz[j]) * dz;
-                    heat += athi * vj * vdg;
-                    if (vr < 0)
-                    {
-                        float hs = 0.5f * h;
-                        float mu = hs * vr / (r2 + 0.01f * hs * hs);
-                        float c = 0.5f * (ci + _scs[j]);
-                        float rho = 0.5f * (rhoi + M[j] / vj * _seta[j]);
-                        float visc = rho * (-alpha * c * mu + beta * mu * mu) * v0 * vj;
-                        pressure += visc;
-                        heat += 0.5f * visc * vdg;
-                        if (-mu > muMax) muMax = -mu;
-                    }
-                    fx -= pressure * gx; fy -= pressure * gy; fz -= pressure * gz;
+                    int k = (all >= 0 ? blocks[b] : b) * width;
+                    var dx = px - new Vector<float>(X, k);
+                    var dy = py - new Vector<float>(Y, k);
+                    var dz = pz - new Vector<float>(Z, k);
+                    var r2 = Lanes.MulAdd(dx, dx, Lanes.MulAdd(dy, dy, dz * dz));
+                    var h = (new Vector<float>(H, k) + vh) * half;
+                    var mask = Vector.LessThan(r2, h * h);
+                    var inverse = one / h;
+                    var t = Vector.Max(one - r2 * Lanes.InverseRoot(r2 + tiny) * inverse, zero);
+                    var inverse2 = inverse * inverse;
+                    var w = slope * t * t * t * inverse2 * inverse2;
+                    if (!flat) w *= inverse;
+                    w = Vector.ConditionalSelect(mask, w, zero);
+                    heaviest = Vector.Max(heaviest, Vector.ConditionalSelect(mask, new Vector<float>(Mass, k), zero));
+
+                    var vj = new Vector<float>(V0, k);
+                    var pressure = Lanes.MulAdd(ai, vj, new Vector<float>(A, k) * v0);
+                    var vr = Lanes.MulAdd(pvx - new Vector<float>(VX, k), dx, Lanes.MulAdd(pvy - new Vector<float>(VY, k), dy, (pvz - new Vector<float>(VZ, k)) * dz));
+                    var vdg = vr * w;
+                    var heat = athi * vj;
+
+                    // Artificial viscosity between particles that approach.
+                    var hs = half * h;
+                    var mu = Vector.ConditionalSelect(mask, Vector.Min(hs * vr / Lanes.MulAdd(soft * hs, hs, r2), zero), zero);
+                    var c = half * (sound + new Vector<float>(Sound, k));
+                    var rho = half * (rhoi + new Vector<float>(Rho, k));
+                    var visc = rho * mu * (vBeta * mu - vAlpha * c) * v0 * vj;
+                    pressure += visc;
+                    heat = Lanes.MulAdd(half, visc, heat);
+                    slowest = Vector.Min(slowest, mu);
+
+                    sheat = Lanes.MulAdd(heat, vdg, sheat);
+                    var push = pressure * w;
+                    sx = Lanes.MulAdd(push, dx, sx); sy = Lanes.MulAdd(push, dy, sy); sz = Lanes.MulAdd(push, dz, sz);
                 }
+                float fx = -Lanes.Sum(sx), fy = -Lanes.Sum(sy), fz = -Lanes.Sum(sz), heatSum = Lanes.Sum(sheat);
+                float muMax = Lanes.Largest(-slowest), heavy = Lanes.Largest(heaviest) / M[s];
                 float inv = 1 / M[s];
                 _sax[s] += fx * inv; _say[s] += fy * inv; _saz[s] += fz * inv;
                 if (flat) _saz[s] = 0;
-                _sdu[s] = heat * inv;
+                _sdu[s] = heatSum * inv;
 
                 // A light particle next to heavy ones responds faster than its own sound speed.
                 float signal = (ci + 0.6f * (alpha * ci + beta * muMax)) * (float)Math.Sqrt(heavy);

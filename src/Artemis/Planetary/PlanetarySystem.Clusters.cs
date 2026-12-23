@@ -77,6 +77,17 @@ namespace Artemis.Planetary
             }
         }
 
+        /// <summary>Wall seconds until the slowest running build should be done, 0 if none is running.</summary>
+        public double PreparationRemaining
+        {
+            get
+            {
+                double longest = 0;
+                foreach (var p in _preparations) longest = Math.Max(longest, p.Job.Remaining);
+                return longest;
+            }
+        }
+
         // Returns the finished build for an encounter, starting it if needed; null while running.
         private ImpactPreparation? Prepared(CelestialBody a, CelestialBody? b)
         {
@@ -87,6 +98,7 @@ namespace Artemis.Planetary
                 return p.Job;
             }
             _waiting = p;
+            p.Job.Urgent = true;
             return null;
         }
 
@@ -134,6 +146,8 @@ namespace Artemis.Planetary
                 A = a, B = b,
                 Job = PlanetaryImpactSimulation.StartPreparation(bodies, counts, speed, ImpactDimensions, 60, !BlockingPreparation),
             };
+            // Without a collision under way the simulation needs next to nothing: the build may have the cores.
+            created.Job.Urgent = _clusters.Count == 0;
             _preparations.Add(created);
             return created;
         }
@@ -179,6 +193,7 @@ namespace Artemis.Planetary
             if (_resume.A != null)
             {
                 _waiting = Ensure(_resume.A, _resume.B);
+                _waiting.Job.Urgent = true;
                 _resume = default;
             }
             var w = _waiting;
