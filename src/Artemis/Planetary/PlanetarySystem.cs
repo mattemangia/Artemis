@@ -557,24 +557,32 @@ namespace Artemis.Planetary
         /// <summary>Moves part of a body into ejecta particles; momentum is conserved.</summary>
         private void ThrowEjecta(CelestialBody body, Vector3D dir, Crater crater, double mass, double impactSpeed)
         {
-            const int count = 48;
+            const int count = 192;
             if (mass <= 0 || mass >= 0.5 * body.Mass || body.Radius < 1e4) return;
             var side = Vector3D.Cross(dir, Math.Abs(dir.Z) < 0.9 ? new Vector3D(0, 0, 1) : new Vector3D(1, 0, 0)).Normalized;
             var side2 = Vector3D.Cross(dir, side);
             var momentum = Vector3D.Zero;
             var random = new Random(body.Craters.Count * 7919 + count);
-            double esc = body.EscapeVelocity, m = mass / count;
+            double m = mass / count;
+            var launchVelocity = body.Velocity;
             body.Mass -= mass;
             for (int i = 0; i < count; i++)
             {
                 double az = 2 * Math.PI * random.NextDouble();
-                double speed = Math.Min(esc * (0.5 + 0.8 * Math.Pow(random.NextDouble(), 3)), impactSpeed);
+                // At most 15% of incident kinetic energy goes into this 30% mass ejecta.
+                double speed = impactSpeed * (0.05 + 0.65 * Math.Pow(random.NextDouble(), 3));
                 var out1 = (dir * 0.7 + (side * Math.Cos(az) + side2 * Math.Sin(az)) * 0.7).Normalized;
-                var velocity = body.Velocity + out1 * speed;
+                var velocity = launchVelocity + out1 * speed;
                 momentum += (velocity - body.Velocity) * m;
-                AddParticle(body, body.Position + out1 * (body.Radius * 1.01), velocity, ParticleDebris, m);
+                // Launch within the crater, not 45 degrees away around the planet.
+                double angle = Math.Min(0.1, crater.AngularRadius) * Math.Sqrt(random.NextDouble());
+                var radial = dir * Math.Cos(angle) + (side * Math.Cos(az) + side2 * Math.Sin(az)) * Math.Sin(angle);
+                AddParticle(body, body.Position + radial * (body.Radius * 1.00001), velocity, ParticleDebris, m);
             }
+            // Preserve absolute particle velocities when the remnant recoils.
+            RehostParticles(body, body, true);
             body.Velocity -= momentum / body.Mass;
+            RehostParticles(body, body, false);
         }
 
         private static void MoveToContact(double mu, ref Vector3D r, ref Vector3D v, double radii)
