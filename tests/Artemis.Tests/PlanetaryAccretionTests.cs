@@ -116,6 +116,22 @@ namespace Artemis.Tests
             Assert.Null(sys.Find("comet"));
         }
 
+        [Theory]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void OlderStatesStillLoad(int version)
+        {
+            var a = Disc(50);
+            using var stream = new System.IO.MemoryStream();
+            // Only the writer for tests can still write an older version.
+            typeof(PlanetarySystem).GetMethod("WriteState", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(a, new object[] { new StateWriter(stream), version });
+            var b = PlanetarySystem.ReadState(new StateReader(stream.ToArray()));
+            Assert.Equal(a.ParticleCount, b.ParticleCount);
+            Assert.Equal(1, b.AccretionTimeScale);
+            Assert.Equal(Composition.For(BodyKind.Asteroid).Iron, b.ParticleComposition(0).Iron, 9);
+        }
+
         [Fact]
         public void AHalfGrownDiscContinuesFromItsState()
         {

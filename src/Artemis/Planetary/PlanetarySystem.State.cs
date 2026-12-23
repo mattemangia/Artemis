@@ -9,7 +9,7 @@ namespace Artemis.Planetary
     // again at the next step).
     public sealed partial class PlanetarySystem
     {
-        private const int StateVersion = 2;
+        private const int StateVersion = 3;
         private const int MaxBodies = 4000, MaxStateParticles = 2_000_000, MaxClusterParticles = 400_000;
         private const long MaxDraws = 20_000_000;
 
@@ -53,6 +53,7 @@ namespace Artemis.Planetary
             w.Int(a == null ? -1 : _bodies.IndexOf(a));
             w.Int(b2 == null ? -1 : _bodies.IndexOf(b2));
 
+            if (version < 3) return;
             w.Double(AccretionTimeScale); w.Int(MaxMoonlets);
             for (int i = 0; i < ParticleCount; i++)
             {
@@ -144,7 +145,7 @@ namespace Artemis.Planetary
             int a = r.Int(-1, count - 1), other = r.Int(-1, count - 1);
             // Started again by the next Advance, in the way that caller asks for.
             if (a >= 0) s._resume = (s._bodies[a], other < 0 || other == a ? null : s._bodies[other]);
-            if (version >= 2)
+            if (version >= 3)
             {
                 s.AccretionTimeScale = r.Range(0, 1e9); s.MaxMoonlets = r.Int(0, MaxBodies);
                 var mix = r.Doubles(n * 4, 0, 1);

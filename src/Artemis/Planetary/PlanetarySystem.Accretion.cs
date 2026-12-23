@@ -251,6 +251,8 @@ namespace Artemis.Planetary
             // Its own density is kept as the reference, so a real planet does not change size by itself.
             b.Radius *= Math.Pow(total / b.Mass * old / SolidDensity(b.Composition, total), 1.0 / 3.0);
             b.Mass = total;
+            // Grown too heavy to stay irregular.
+            if (b.Radius > 3.8e5) b.Outline = null;
             return true;
         }
 
