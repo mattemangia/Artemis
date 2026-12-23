@@ -310,6 +310,47 @@ public class RigidBodyWorldTests
         world.AddBody(a);
         Assert.Single(world.Bodies);
     }
+
+    [Fact]
+    public void Removing_a_support_wakes_its_pile_and_leaves_other_bodies_asleep()
+    {
+        var world = new PhysicsWorld();
+        world.CreateGround();
+        var half = new Vector3D(0.5, 0.5, 0.5);
+        var stack = new[] { 0.5, 1.5, 2.5 }.Select(y => RigidBody.CreateBox(new Vector3D(0, y, 0), half, 1.0)).ToArray();
+        var apart = RigidBody.CreateBox(new Vector3D(8, 0.5, 0), half, 1.0);
+        foreach (var body in stack.Append(apart))
+            world.AddBody(body);
+        Run(world, 3);
+        Assert.All(stack.Append(apart), b => Assert.True(b.IsSleeping));
+
+        world.RemoveBody(stack[0]);
+
+        Assert.False(stack[1].IsSleeping);
+        Assert.False(stack[2].IsSleeping);
+        Assert.True(apart.IsSleeping);
+        Run(world, 3);
+        Assert.InRange(stack[1].Position.Y, 0.45, 0.55);
+        Assert.InRange(stack[2].Position.Y, 1.4, 1.6);
+    }
+
+    [Fact]
+    public void Removing_the_ground_wakes_everything_resting_on_it()
+    {
+        var world = new PhysicsWorld();
+        var ground = world.CreateGround();
+        var left = RigidBody.CreateBox(new Vector3D(-20, 0.5, 0), new Vector3D(0.5, 0.5, 0.5), 1.0);
+        var right = RigidBody.CreateSphere(new Vector3D(20, 0.5, 0), 0.5, 1.0);
+        world.AddBody(left);
+        world.AddBody(right);
+        Run(world, 4);
+        Assert.True(left.IsSleeping && right.IsSleeping);
+
+        world.RemoveBody(ground);
+
+        Assert.False(left.IsSleeping);
+        Assert.False(right.IsSleeping);
+    }
 }
 
 public class RigidBodyPropertyTests

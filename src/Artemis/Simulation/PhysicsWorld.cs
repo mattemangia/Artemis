@@ -258,7 +258,7 @@ namespace Artemis.Simulation
 
             // Whatever was resting on the removed body has lost its support.
             if (removed)
-                WakeAllBodies();
+                SleepManager.WakeTouching(GetBodySnapshot(), body);
 
             return removed;
         }

@@ -238,13 +238,7 @@ namespace Artemis.Simulation
 
             // Whatever was resting on the removed body has lost its support.
             if (removed)
-            {
-                foreach (var other in _bodies)
-                {
-                    if (other.IsSleeping)
-                        other.WakeUp();
-                }
-            }
+                SleepManager.WakeTouching(_bodies, body);
 
             return removed;
         }
