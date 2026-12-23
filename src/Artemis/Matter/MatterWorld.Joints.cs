@@ -186,6 +186,34 @@ namespace Artemis.Matter
             }
         }
 
+        /// <summary>The rope bodies a joint holds, also after it or the rope has broken.</summary>
+        public IEnumerable<int> RopesOn(int joint)
+        {
+            foreach (JointData data in _joints)
+            {
+                if (data.Joint.Id != joint) continue;
+                if (IsRope(data.A.Body)) yield return data.A.Body;
+                if (IsRope(data.B.Body)) yield return data.B.Body;
+            }
+        }
+
+        /// <summary>Removes every joint that holds a body, such as the second pin of a hinge in 3D.</summary>
+        public void RemoveJointsOn(int body)
+        {
+            if (!ValidBody(body)) return;
+            for (int k = _joints.Count - 1; k >= 0; k--)
+                if (_joints[k].A.Body == body || _joints[k].B.Body == body)
+                    RemoveJoint(_joints[k].Joint.Id);
+        }
+
+        /// <summary>Removes a rope together with every joint that ties it to something.</summary>
+        public void RemoveRope(int body)
+        {
+            if (!IsRope(body)) return;
+            RemoveJointsOn(body);
+            RemoveBody(body);
+        }
+
         private bool PatchIntact(Patch p)
         {
             for (int k = 0; k < p.Index.Length; k++)

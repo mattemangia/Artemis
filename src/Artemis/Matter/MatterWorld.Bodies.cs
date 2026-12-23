@@ -110,6 +110,17 @@ namespace Artemis.Matter
                 if (_dim == 2) world[n].Z = 0;
             }
 
+            // A body that pokes into the floor or a wall is moved out whole. Left there, the
+            // boundary would clamp its outer particles one by one and crush it against itself.
+            if (!anchored && world.Length > 0)
+            {
+                Vector3 min = world[0], max = world[0];
+                foreach (Vector3 p in world) { min = Vector3.Min(min, p); max = Vector3.Max(max, p); }
+                Vector3 inward = InsideBounds(min, max);
+                if (inward != Vector3.Zero)
+                    for (int n = 0; n < world.Length; n++) world[n] += inward;
+            }
+
             var keep = new int[world.Length];
             int total = 0;
             for (int n = 0; n < world.Length; n++)
@@ -177,7 +188,36 @@ namespace Artemis.Matter
             return body;
         }
 
+        /// <summary>Whether a body was made, or set, anchored as a whole.</summary>
+        public bool IsAnchored(int body) => ValidBody(body) && _bodies[body].Anchored;
+
+        /// <summary>Whether a body was made by <see cref="AddRope"/>.</summary>
+        public bool IsRope(int body) => ValidBody(body) && _bodies[body].Rope;
+
         private static bool Finite(Vector3 v) => v.LengthSquared() < 1e20f;
+
+        /// <summary>
+        /// The translation that brings particles spanning <paramref name="min"/> to
+        /// <paramref name="max"/> (their centres) inside the solid bounds; zero when they are
+        /// already clear. Apply it to a whole object, all its bodies and joints together.
+        /// </summary>
+        public Vector3 InsideBounds(Vector3 min, Vector3 max)
+        {
+            float half = 0.5f * _h, slack = 1e-3f * _h;
+            var bmin = Settings.BoundsMin;
+            var bmax = Settings.BoundsMax;
+            var solid = Settings.SolidBounds;
+            float Axis(float lo, float hi, float wallLo, float wallHi, MatterBounds low, MatterBounds high)
+            {
+                if ((solid & low) != 0 && lo < wallLo + half - slack) return wallLo + half - lo;
+                if ((solid & high) != 0 && hi > wallHi - half + slack) return wallHi - half - hi;
+                return 0;
+            }
+            return new Vector3(
+                Axis(min.X, max.X, bmin.X, bmax.X, MatterBounds.MinX, MatterBounds.MaxX),
+                Axis(min.Y, max.Y, bmin.Y, bmax.Y, MatterBounds.MinY, MatterBounds.MaxY),
+                _dim == 3 ? Axis(min.Z, max.Z, bmin.Z, bmax.Z, MatterBounds.MinZ, MatterBounds.MaxZ) : 0);
+        }
 
         private bool Occupied(Vector3 p, float radius)
         {

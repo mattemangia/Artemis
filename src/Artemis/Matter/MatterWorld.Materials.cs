@@ -7,6 +7,9 @@ namespace Artemis.Matter
     // in the world take part, so the pair table stays small.
     public sealed partial class MatterWorld
     {
+        // Share of the soft side's breaking stretch at which it comes off bone.
+        private const float TissueGrip = 0.3f;
+
         private struct MaterialInfo
         {
             public float Mass, HeatCapacity;      // kg, J/K per particle
@@ -19,7 +22,7 @@ namespace Artemis.Matter
             public float Melting, Ignition, Trigger, DetonationVelocity, Energy; // Energy: J per particle
             public float Rate, SofteningExponent, SpawnTemperature, TensileStress;
             public float Combustion, BurnTime, BurnTemperature, AshFraction;
-            public bool Bonded, Liquid, Explosive, Brittle, Metal;
+            public bool Bonded, Liquid, Explosive, Brittle, Metal, Tissue;
         }
 
         private struct Pair
@@ -110,6 +113,7 @@ namespace Artemis.Matter
                 d.BurnTemperature = m.BurnTemperature;
                 d.AshFraction = Math.Max(0f, Math.Min(1f, m.AshFraction));
                 d.Metal = m.Category == MatterCategory.Metal;
+                d.Tissue = m.Category == MatterCategory.Organic;
             }
 
             float laplace = (_dim == 2 ? 2f / 3f : 0.5f) / (_h * _h);
@@ -133,6 +137,14 @@ namespace Artemis.Matter
                     float cf = Math.Min(a.CompressionFactor, b.CompressionFactor);
                     p.LimitT = brittle ? Math.Min(a.Tensile, b.Tensile) : p.Yield;
                     p.LimitC = Math.Min(0.45f, brittle ? p.LimitT * cf : p.Yield * Math.Min(cf, 1.6f));
+                    // Soft tissue grips bone and stretches with it: the joint between them gives
+                    // way at a share of the tissue's own stretch, not at the bone's tiny one,
+                    // which tore the flesh off a mannequin that merely fell over.
+                    if (a.Tissue && b.Tissue && a.Brittle != b.Brittle)
+                    {
+                        p.LimitT = TissueGrip * (a.Brittle ? b : a).Tensile;
+                        p.LimitC = Math.Min(0.45f, p.LimitT * cf);
+                    }
                     p.InvCf = 1f / Math.Max(0.5f, cf);
                     p.Softening = Math.Min(a.Softening, b.Softening);
                     p.Rate = 0.5f * (a.Rate + b.Rate);
