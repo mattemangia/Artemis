@@ -407,4 +407,42 @@ public class PlanetSurfaceTests
         Run(s, 10, 20);
         Assert.True(AllFinite(s), "abuse");
     }
+
+    [Fact]
+    public void GradualImpactHeatTravelsOutwardsAndConservesWater()
+    {
+        using var s = PlanetSurfaceTestWorlds.Earth();
+        var centre = Vector3.UnitX;
+        int far = s.CellIndex(-centre);
+        double before = s.SurfaceTemperature(far);
+        double water = s.Ledger().TotalWater;
+        s.ApplyImpact(centre, 6e26, 1e5, 3000, gradual: true);
+        Assert.True(s.ImpactHeatSpreading);
+        s.Step(300);
+        Assert.InRange(s.SurfaceTemperature(far), before - 15, before + 15);
+
+        // An interrupted pulse goes on from a snapshot exactly as it would have.
+        var saved = s.Save();
+        for (int i = 0; i < 60; i++) s.Step(120);
+        double hot = s.SurfaceTemperature(far);
+        Assert.False(s.ImpactHeatSpreading);
+        Assert.True(hot > before + 50, $"{before} -> {hot}");
+        Assert.InRange(s.Ledger().TotalWater / water, 0.99, 1.01);
+        s.Restore(saved);
+        Assert.True(s.ImpactHeatSpreading);
+        for (int i = 0; i < 60; i++) s.Step(120);
+        Assert.InRange(s.SurfaceTemperature(far), hot - 1, hot + 1);
+    }
+
+    [Fact]
+    public void AirlessBodyOnlyMeltsNearTheImpact()
+    {
+        using var s = PlanetSurfaceTestWorlds.Moon();
+        // 100 km across at 10 km/s: a basin like Orientale.
+        s.ApplyImpact(Vector3.UnitX, 7e25, 5e4, 2700, gradual: true);
+        for (int i = 0; i < 80; i++) s.Step(120);
+        int molten = 0, n = s.Width * s.Height;
+        for (int k = 0; k < n; k++) if (s.Lava[k] > 0.1) molten++;
+        Assert.InRange(molten, 1, n / 4);
+    }
 }

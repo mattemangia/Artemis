@@ -557,26 +557,35 @@ namespace Artemis.Planetary
         /// <summary>Moves part of a body into ejecta particles; momentum is conserved.</summary>
         private void ThrowEjecta(CelestialBody body, Vector3D dir, Crater crater, double mass, double impactSpeed)
         {
-            const int count = 192;
+            const int count = 900, rays = 13;
             if (mass <= 0 || mass >= 0.5 * body.Mass || body.Radius < 1e4) return;
             var side = Vector3D.Cross(dir, Math.Abs(dir.Z) < 0.9 ? new Vector3D(0, 0, 1) : new Vector3D(1, 0, 0)).Normalized;
             var side2 = Vector3D.Cross(dir, side);
             var momentum = Vector3D.Zero;
-            var random = new Random(body.Craters.Count * 7919 + count);
+            var random = new Random(body.Craters.Count * 7919 + 192);
             double m = mass / count;
             var launchVelocity = body.Velocity;
             body.Mass -= mass;
+            // Point-source scaling: the mass thrown faster than v falls as v^-1.65, and the fast material comes from
+            // near the centre. Neighbouring launch points move alike, so the ejecta opens as a curtain instead of
+            // flying apart as separate shots. The powers and limits keep the energy below 2% of the impact's.
+            double escape = Math.Sqrt(2 * Kepler.G * body.Mass / body.Radius);
+            double slowest = Math.Min(0.1 * escape, 0.06 * impactSpeed), fastest = 0.55 * impactSpeed;
             for (int i = 0; i < count; i++)
             {
+                double share = (i + random.NextDouble()) / count;
+                double speed = Math.Min(fastest, slowest * Math.Pow(Math.Max(share, 1e-4), -1 / 1.65));
+                double from = Math.Sqrt(slowest / speed);
+                // Material gathers into rays, more so the faster it is.
                 double az = 2 * Math.PI * random.NextDouble();
-                // At most 15% of incident kinetic energy goes into this 30% mass ejecta.
-                double speed = impactSpeed * (0.05 + 0.65 * Math.Pow(random.NextDouble(), 3));
-                var out1 = (dir * 0.7 + (side * Math.Cos(az) + side2 * Math.Sin(az)) * 0.7).Normalized;
-                var velocity = launchVelocity + out1 * speed;
+                az -= (0.35 + 0.5 * (1 - from)) / rays * Math.Sin(rays * az);
+                var outward = side * Math.Cos(az) + side2 * Math.Sin(az);
+                double steepness = (45 + 12 * from + 6 * (random.NextDouble() - 0.5)) * Math.PI / 180;
+                var velocity = launchVelocity + (dir * Math.Sin(steepness) + outward * Math.Cos(steepness)) * speed;
                 momentum += (velocity - body.Velocity) * m;
                 // Launch within the crater, not 45 degrees away around the planet.
-                double angle = Math.Min(0.1, crater.AngularRadius) * Math.Sqrt(random.NextDouble());
-                var radial = dir * Math.Cos(angle) + (side * Math.Cos(az) + side2 * Math.Sin(az)) * Math.Sin(angle);
+                double angle = Math.Min(0.1, crater.AngularRadius) * from;
+                var radial = dir * Math.Cos(angle) + outward * Math.Sin(angle);
                 AddParticle(body, body.Position + radial * (body.Radius * 1.00001), velocity, ParticleDebris, m);
             }
             // Preserve absolute particle velocities when the remnant recoils.

@@ -99,6 +99,7 @@ namespace Artemis.Planetary.Surface
         {
             if (!(dt > 0)) return;
             dt = Math.Min(dt, 1e11);
+            SpreadImpactHeat(dt);
             PrepareStep(dt);
             _pool.For(Height, _forceRow);
             SolveDiffusion();
@@ -130,6 +131,14 @@ namespace Artemis.Planetary.Surface
                 StepGeology(_airPending);
                 _airPending = 0;
             }
+        }
+
+        // Vapour a cell would hold at saturation. Dry ground much hotter than the rest of the globe has nothing to
+        // evaporate: counting it as moist would draw the humidity, and with it the clouds, away from everywhere else.
+        private double VapourShape(int k, double theta)
+        {
+            double driest = Math.Max(330, _globals.MeanTemperature + 40);
+            return Math.Min(SaturationColumn(theta > driest && _water[k] < 0.01 ? driest : theta), 3e6);
         }
 
         private void PrepareStep(double dt)
@@ -169,7 +178,7 @@ namespace Artemis.Planetary.Surface
             {
                 double s = 0;
                 int count = 0;
-                for (int k = j * Width, end = k + Width; k < end; k += 4, count++) s += Math.Min(SaturationColumn(_theta[k]), 3e6);
+                for (int k = j * Width, end = k + Width; k < end; k += 4, count++) s += VapourShape(k, _theta[k]);
                 eq += s / count * Width * _rowArea[j];
             }
             eq /= SurfaceArea;
@@ -264,13 +273,13 @@ namespace Artemis.Planetary.Surface
                     }
                 }
 
-                double sat = Math.Min(SaturationColumn(theta), 3e6);
+                double sat = VapourShape(k, theta);
                 double vapour = sat * _vapourScale;
                 double water = _water[k], ice = _ice[k];
 
                 // Clouds need condensable vapour; steam atmospheres are overcast.
                 double cloud = vapour / (vapour + 9.0) * _cloudBelt[j] * (water > 0.1 ? 1.0 : 0.75);
-                cloud = cloud > 0.95 ? 0.95 : cloud;
+                cloud = Math.Min(0.95, Math.Max(cloud, _steam[k]));
                 _cloud[k] = (float)cloud;
 
                 // Surface albedo.
@@ -311,7 +320,7 @@ namespace Artemis.Planetary.Surface
                 cap += _atmosCapacity;
                 if (water + ice > 0.01 && theta > 200 && theta < PlanetPhysics.WaterCritical && _vapourScale > 0)
                 {
-                    double dSat = (Math.Min(SaturationColumn(theta + 1), 3e6) - sat) * Math.Min(1, _vapourScale);
+                    double dSat = (VapourShape(k, theta + 1) - sat) * Math.Min(1, _vapourScale);
                     cap += PlanetPhysics.LatentVaporisation * Math.Max(0, dSat);
                 }
 

@@ -15,8 +15,10 @@ namespace Artemis.Planetary.Surface
         /// <param name="impactorRadius">Impactor radius, m.</param>
         /// <param name="impactorDensity">Impactor density, kg/m³.</param>
         /// <param name="angle">Angle from the horizontal, rad.</param>
+        /// <param name="gradual">Let the heat travel outwards with the ejecta during the next steps instead of
+        /// reaching the whole globe at once.</param>
         public SurfaceCrater ApplyImpact(Vector3 direction, double energyJoules, double impactorRadius,
-            double impactorDensity, double angle = Math.PI / 4)
+            double impactorDensity, double angle = Math.PI / 4, bool gradual = false)
         {
             var centre = Normalize(direction);
             double energy = Finite(energyJoules, 0, 1e36);
@@ -52,7 +54,8 @@ namespace Artemis.Planetary.Surface
             _craters.Add(crater);
 
             Excavate(centre, diameter / 2, depth, melt);
-            ThermalPulse(centre, diameter / 2, energy);
+            if (gradual) _fronts.Add(NewFront(centre, diameter / 2, energy));
+            else ThermalPulse(centre, diameter / 2, energy);
 
             // Dust and soot veil: about 3 optical depths for a Chicxulub-sized (4e23 J) event.
             if (_globals.SurfacePressure > 100)
@@ -175,58 +178,154 @@ namespace Artemis.Planetary.Surface
                 if (Vector3.Dot(CellDirection(k), centre) >= cosNear) nearArea += _rowArea[k / Width];
             double local = nearArea > 0 ? 0.1 * energy / nearArea : 0;
             double global = 0.1 * energy / SurfaceArea;
-            double air = 1000 * _globals.SurfacePressure / Math.Max(0.01, Environment.Gravity) * 0.1;
-            bool burns = PartialPressure(PlanetGas.O2) > 1.4e4;
-            // Clausius-Clapeyron, inverted for the pressure before the impact.
-            double boiling = 1 / (1 / 373.15 - 461.5 / 2.35e6 * Math.Log(Math.Max(611, _globals.SurfacePressure) / 101325));
-            boiling = Math.Max(273.15, Math.Min(PlanetPhysics.WaterCritical, boiling > 0 ? boiling : PlanetPhysics.WaterCritical));
+            var target = HeatTarget();
 
             for (int k = 0; k < _n; k++)
             {
                 bool isNear = Vector3.Dot(CellDirection(k), centre) >= cosNear;
                 double heat = global + (isNear ? local : 0); // J/m²
-                double water = _water[k];
-                // Heated skin: about 0.3 m of rock or 2 m of water, plus the lower air.
-                double cap = 1e6 + air + Math.Min(water, 2) * 4.19e6;
-                if (burns && _biomass[k] > 0.5f && heat > 5e7 && water < 1) _fire[k] = 1;
-                if (_ice[k] > 0)
-                {
-                    double melted = Math.Min(_ice[k], heat * 0.5 / (PlanetPhysics.LatentFusion * PlanetPhysics.WaterDensity));
-                    _ice[k] -= melted;
-                    _water[k] += melted;
-                    heat -= melted * PlanetPhysics.LatentFusion * PlanetPhysics.WaterDensity;
-                }
-                // Water warms to its boiling point and then turns to steam; only what is left heats the bare floor.
-                if (_water[k] > 0.01 && _theta[k] + heat / cap > boiling)
-                {
-                    double mixed = air + Math.Min(_water[k], 50) * 4.19e6;
-                    double warming = Math.Max(0, boiling - _theta[k]) * mixed;
-                    if (heat <= warming)
-                    {
-                        _theta[k] += (float)(heat / mixed);
-                        continue;
-                    }
-                    heat -= warming;
-                    double steam = Math.Min(_water[k], heat / (PlanetPhysics.LatentVaporisation * PlanetPhysics.WaterDensity));
-                    _water[k] -= steam;
-                    _gas[(int)PlanetGas.H2O] += steam * PlanetPhysics.WaterDensity * _rowArea[k / Width];
-                    heat = Math.Max(0, heat - steam * PlanetPhysics.LatentVaporisation * PlanetPhysics.WaterDensity);
-                    _theta[k] = (float)Math.Max(_theta[k], boiling);
-                    if (_water[k] > 0.01) continue;
-                    cap = 1e6 + air;
-                }
-                double t = _theta[k] + heat / cap;
-                if (t > PlanetPhysics.RockMeltingPoint)
-                {
-                    double excess = (t - PlanetPhysics.RockMeltingPoint) * cap;
-                    double latent = PlanetPhysics.LatentRock * PlanetPhysics.RockDensity +
-                                    PlanetPhysics.RockDensity * 1200 * (PlanetPhysics.RockMeltingPoint - 300);
-                    double melt = Math.Max(0, Math.Min(5e4 - _lava[k], excess / latent));
-                    _lava[k] += melt;
-                    t = Math.Min(6000, PlanetPhysics.RockMeltingPoint + (excess - melt * latent) / cap);
-                }
-                _theta[k] = (float)Math.Max(_theta[k], t);
+                Deposit(k, heat, heat > 5e7, target, 0);
             }
+        }
+
+        private (double Air, double Boiling, bool Burns) HeatTarget()
+        {
+            double air = 1000 * _globals.SurfacePressure / Math.Max(0.01, Environment.Gravity) * 0.1;
+            // Clausius-Clapeyron, inverted for the pressure before the impact.
+            double boiling = 1 / (1 / 373.15 - 461.5 / 2.35e6 * Math.Log(Math.Max(611, _globals.SurfacePressure) / 101325));
+            boiling = Math.Max(273.15, Math.Min(PlanetPhysics.WaterCritical, boiling > 0 ? boiling : PlanetPhysics.WaterCritical));
+            return (air, boiling, PartialPressure(PlanetGas.O2) > 1.4e4);
+        }
+
+        // Puts heat (J/m²) into one cell: melts ice, boils water, sets fire to plants and melts rock.
+        private void Deposit(int k, double heat, bool ignites, (double Air, double Boiling, bool Burns) target, double steamVeil)
+        {
+            double air = target.Air, boiling = target.Boiling;
+            ignites &= target.Burns;
+            double water = _water[k];
+            // Heated skin: about 0.3 m of rock or 2 m of water, plus the lower air.
+            double cap = 1e6 + air + Math.Min(water, 2) * 4.19e6;
+            if (ignites && _biomass[k] > 0.5f && water < 1) _fire[k] = 1;
+            if (_ice[k] > 0)
+            {
+                double melted = Math.Min(_ice[k], heat * 0.5 / (PlanetPhysics.LatentFusion * PlanetPhysics.WaterDensity));
+                _ice[k] -= melted;
+                _water[k] += melted;
+                heat -= melted * PlanetPhysics.LatentFusion * PlanetPhysics.WaterDensity;
+            }
+            // Water warms to its boiling point and then turns to steam; only what is left heats the bare floor.
+            if (_water[k] > 0.01 && _theta[k] + heat / cap > boiling)
+            {
+                double mixed = air + Math.Min(_water[k], 50) * 4.19e6;
+                double warming = Math.Max(0, boiling - _theta[k]) * mixed;
+                if (heat <= warming)
+                {
+                    _theta[k] += (float)(heat / mixed);
+                    return;
+                }
+                heat -= warming;
+                double steam = Math.Min(_water[k], heat / (PlanetPhysics.LatentVaporisation * PlanetPhysics.WaterDensity));
+                _water[k] -= steam;
+                if (steamVeil > 0)
+                {
+                    _steam[k] = (float)Math.Min(1, _steam[k] + steam * steamVeil);
+                    _steaming = true;
+                }
+                _gas[(int)PlanetGas.H2O] += steam * PlanetPhysics.WaterDensity * _rowArea[k / Width];
+                heat = Math.Max(0, heat - steam * PlanetPhysics.LatentVaporisation * PlanetPhysics.WaterDensity);
+                _theta[k] = (float)Math.Max(_theta[k], boiling);
+                if (_water[k] > 0.01) return;
+                cap = 1e6 + air;
+            }
+            double t = _theta[k] + heat / cap;
+            if (t > PlanetPhysics.RockMeltingPoint)
+            {
+                double excess = (t - PlanetPhysics.RockMeltingPoint) * cap;
+                double latent = PlanetPhysics.LatentRock * PlanetPhysics.RockDensity +
+                                PlanetPhysics.RockDensity * 1200 * (PlanetPhysics.RockMeltingPoint - 300);
+                double melt = Math.Max(0, Math.Min(5e4 - _lava[k], excess / latent));
+                _lava[k] += melt;
+                t = Math.Min(6000, PlanetPhysics.RockMeltingPoint + (excess - melt * latent) / cap);
+            }
+            _theta[k] = (float)Math.Max(_theta[k], t);
+        }
+
+        // ---------------------------------------------------------------- spreading impact heat
+
+        // Ejecta and rock vapour carry the heat around the globe on ballistic paths: an hour to the far side of the Earth.
+        private sealed class HeatFront
+        {
+            public Vector3 Centre;
+            public double Near, Local, Global, Reach, Falloff, Speed, Age;
+
+            public HeatFront Clone() => (HeatFront)MemberwiseClone();
+            public double Heat(double angle) => Global * Math.Pow(Reach / (Reach + angle), Falloff) + (angle <= Near ? Local : 0);
+            public double Arrival(double angle) => Math.Max(0, angle - Near) / Speed;
+
+            /// <summary>Share of its heat a place has received at an age.</summary>
+            public double Received(double angle, double age)
+            {
+                double arrival = Arrival(angle);
+                return PlanetPhysics.Smooth((age - arrival) / (600 + 0.35 * arrival));
+            }
+            public double End => Arrival(Math.PI) * 1.35 + 600;
+        }
+
+        private readonly List<HeatFront> _fronts = new();
+
+        /// <summary>True while the heat of a gradual impact is still spreading.</summary>
+        public bool ImpactHeatSpreading => _fronts.Count > 0;
+
+        private HeatFront NewFront(Vector3 centre, double craterRadius, double energy)
+        {
+            bool airless = _globals.SurfacePressure < 100;
+            double near = Math.Min(Math.PI, Math.Max(craterRadius / Radius * 1.5, Math.PI / Height * 1.5));
+            var front = new HeatFront
+            {
+                Centre = centre, Near = near,
+                // Without air to carry it, little heat leaves the ejecta blanket.
+                Reach = airless ? near : Math.Max(near, 0.35), Falloff = airless ? 4 : 1.5, Global = 1,
+                Speed = Math.Max(300, 0.5 * Finite(Environment.EscapeVelocity, 10, 3e8)) / Radius,
+            };
+            double shape = 0, nearArea = 0;
+            for (int k = 0; k < _n; k++)
+            {
+                double angle = Angle(k, centre), area = _rowArea[k / Width];
+                shape += front.Heat(angle) * area;
+                if (angle <= near) nearArea += area;
+            }
+            front.Global = (airless ? 0.001 : 0.1) * energy / Math.Max(shape, 1);
+            front.Local = nearArea > 0 ? 0.1 * energy / nearArea : 0;
+            return front;
+        }
+
+        private double Angle(int k, Vector3 centre) => Math.Acos(Math.Max(-1, Math.Min(1, Vector3.Dot(CellDirection(k), centre))));
+
+        private void SpreadImpactHeat(double dt)
+        {
+            if (_steaming)
+            {
+                float keep = (float)Math.Exp(-dt / 86400);
+                bool any = false;
+                for (int k = 0; k < _n; k++) any |= (_steam[k] *= keep) > 0.01f;
+                if (!any) Array.Clear(_steam, 0, _n);
+                _steaming = any;
+            }
+            if (_fronts.Count == 0) return;
+            var target = HeatTarget();
+            foreach (var front in _fronts)
+            {
+                double before = front.Age, after = front.Age += dt;
+                for (int k = 0; k < _n; k++)
+                {
+                    double angle = Angle(k, front.Centre);
+                    double from = front.Received(angle, before), to = front.Received(angle, after);
+                    if (to <= from) continue;
+                    double heat = front.Heat(angle);
+                    Deposit(k, heat * (to - from), heat > 5e7 && to > 0.3 && from <= 0.3, target, 2);
+                }
+            }
+            _fronts.RemoveAll(f => f.Age > f.End);
         }
 
         // ---------------------------------------------------------------- editor brushes
