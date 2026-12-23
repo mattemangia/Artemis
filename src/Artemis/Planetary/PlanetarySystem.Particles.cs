@@ -258,7 +258,7 @@ namespace Artemis.Planetary
                 if (host == null) { _pr[i] += _pv[i] * dt; continue; }
                 var r = _pr[i];
                 var v = _pv[i] + _pa[i] * (0.5 * dt);
-                Kepler.Propagate(Kepler.G * host.Mass, ref r, ref v, dt);
+                Kepler.Propagate(G * host.Mass, ref r, ref v, dt);
 
                 var pos = host.Position + r;
                 var a = Vector3D.Zero;
@@ -270,7 +270,7 @@ namespace Artemis.Planetary
                     double d2 = d.MagnitudeSquared;
                     double capture = CaptureRadius(p.Body);
                     if (d2 < capture * capture && !p.Body.IsCluster) { _sink[i] = p.Body; break; }
-                    var direct = d * (Kepler.G * p.Mass / (d2 * Math.Sqrt(d2)));
+                    var direct = d * (G * p.Mass / (d2 * Math.Sqrt(d2)));
                     a += direct;
                     if (_pm[i] > 0)
                     {
@@ -280,14 +280,14 @@ namespace Artemis.Planetary
                     var h = p.Position - host.Position;
                     double h2 = h.MagnitudeSquared;
                     // Indirect term: the host is accelerated too.
-                    a -= h * (Kepler.G * p.Mass / (h2 * Math.Sqrt(h2) + 1));
+                    a -= h * (G * p.Mass / (h2 * Math.Sqrt(h2) + 1));
                 }
                 // Inside the host, or falling back on a path that crosses its surface.
                 double r2 = r.MagnitudeSquared, hr = host.IsCluster ? 0 : CaptureRadius(host);
                 if (r2 < hr * hr) _sink[i] = host;
                 else if (r2 < 400 * hr * hr)
                 {
-                    double mu = Kepler.G * host.Mass;
+                    double mu = G * host.Mass;
                     Kepler.ToShape(mu, r, v, out double sa, out double se);
                     if (sa > 0 && sa * (1 - se) < hr && (Vector3D.Dot(r, v) < 0 || 2 * Math.PI * Math.Sqrt(sa * sa * sa / mu) < 2 * dt))
                         _sink[i] = host;

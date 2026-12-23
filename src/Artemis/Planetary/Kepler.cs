@@ -37,6 +37,7 @@ namespace Artemis.Planetary
 
             // Laguerre-Conway iteration: converges from poor starting values.
             double c, s;
+            bool converged = false;
             for (int i = 0; i < 60; i++)
             {
                 double psi = chi * chi * alpha;
@@ -50,8 +51,12 @@ namespace Artemis.Planetary
                 double delta = n * f / (fp + (fp >= 0 ? root : -root));
                 if (double.IsNaN(delta) || double.IsInfinity(delta)) { chi *= 0.5; continue; }
                 chi -= delta;
-                if (Math.Abs(delta) <= 1e-12 * Math.Max(1, Math.Abs(chi))) break;
+                if (Math.Abs(delta) <= 1e-12 * Math.Max(1, Math.Abs(chi))) { converged = true; break; }
             }
+
+            // Long hyperbolic or very eccentric arcs can overflow or stall the iteration above.
+            if (!converged || !Solves(chi, rv, alpha, r0, sqrtMu * dt))
+                chi = Bracket(rv, alpha, r0, sqrtMu * dt);
 
             {
                 double psi = chi * chi * alpha;
@@ -60,12 +65,57 @@ namespace Artemis.Planetary
                 double f = 1 - chi2 / r0 * c;
                 double g = dt - chi2 * chi * s / sqrtMu;
                 var rn = r * f + v * g;
-                double rm = rn.Magnitude;
+                // A radial orbit passes through the focus: keep the speed there finite.
+                double rm = Math.Max(rn.Magnitude, 1e-12 * r0);
                 double fdot = sqrtMu / (rm * r0) * (psi * s - 1) * chi;
                 double gdot = 1 - chi2 / rm * c;
                 v = r * fdot + v * gdot;
                 r = rn;
             }
+        }
+
+        // Time of flight (times sqrt(mu)) at a universal anomaly; its derivative is the radius.
+        private static double Flight(double chi, double rv, double alpha, double r0, out double radius)
+        {
+            double psi = chi * chi * alpha;
+            Stumpff(psi, out double c, out double s);
+            double chi2 = chi * chi;
+            radius = rv * chi * (1 - psi * s) + (1 - alpha * r0) * chi2 * c + r0;
+            return rv * chi2 * c + (1 - alpha * r0) * chi2 * chi * s + r0 * chi;
+        }
+
+        private static bool Solves(double chi, double rv, double alpha, double r0, double target)
+        {
+            double t = Flight(chi, rv, alpha, r0, out double radius);
+            // The radius term is the error that rounding chi itself would cause.
+            double scale = Math.Abs(target) + Math.Abs(r0 * chi) + Math.Abs(radius * chi);
+            return Math.Abs(t - target) <= 1e-7 * scale;
+        }
+
+        // The flight time only grows with chi, so a bracketed Newton iteration cannot fail.
+        private static double Bracket(double rv, double alpha, double r0, double target)
+        {
+            double sign = target < 0 ? -1 : 1;
+            double lo = 0, hi = Math.Sqrt(r0);
+            for (int i = 0; i < 1100; i++)
+            {
+                double t = sign * Flight(sign * hi, rv, alpha, r0, out _);
+                if (!(t < sign * target)) break; // overflow counts as past the target
+                lo = hi;
+                hi *= 2;
+            }
+            double x = 0.5 * (lo + hi);
+            for (int i = 0; i < 200; i++)
+            {
+                double f = sign * (Flight(sign * x, rv, alpha, r0, out double radius) - target);
+                if (f == 0) break;
+                if (f < 0) lo = x; else hi = x;
+                double next = x - f / radius;
+                if (!(next > lo && next < hi)) next = 0.5 * (lo + hi);
+                if (next == x || hi - lo <= 4e-16 * hi) break;
+                x = next;
+            }
+            return sign * x;
         }
 
         private static void Stumpff(double psi, out double c, out double s)

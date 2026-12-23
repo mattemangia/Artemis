@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Artemis.Bodies;
 using Artemis.Core;
+using Artemis.Planetary;
 
 namespace Artemis.Forces
 {
@@ -10,10 +11,19 @@ namespace Artemis.Forces
     /// </summary>
     public struct OrbitalElements
     {
-        /// <summary>Semi-major axis (average radius).</summary>
+        /// <summary>
+        /// Semi-major axis (average radius). Negative for a hyperbola, positive infinity for a
+        /// parabola.
+        /// </summary>
         public double SemiMajorAxis;
 
-        /// <summary>Eccentricity (0 = circle, 0-1 = ellipse, 1 = parabola, >1 = hyperbola).</summary>
+        /// <summary>Semi-latus rectum h²/mu: finite for every conic, 0 for a radial trajectory.</summary>
+        public double SemiLatusRectum;
+
+        /// <summary>
+        /// Eccentricity (0 = circle, 0-1 = ellipse, 1 = parabola, >1 = hyperbola). A radial
+        /// trajectory (straight at or away from the primary) has 1 whatever its energy.
+        /// </summary>
         public double Eccentricity;
 
         /// <summary>Inclination in radians.</summary>
@@ -25,20 +35,25 @@ namespace Artemis.Forces
         /// <summary>Argument of periapsis in radians.</summary>
         public double ArgumentOfPeriapsis;
 
-        /// <summary>Mean anomaly at epoch in radians.</summary>
+        /// <summary>
+        /// Mean anomaly at epoch: E - e sin E (radians) on an ellipse, e sinh H - H on a
+        /// hyperbola, D + D³/3 with D = tan(true anomaly / 2) on a parabola (0 if also radial).
+        /// </summary>
         public double MeanAnomalyAtEpoch;
 
-        /// <summary>Orbital period in seconds.</summary>
+        /// <summary>Orbital period in seconds; positive infinity for an unbound orbit.</summary>
         public double Period;
 
-        /// <summary>Periapsis (closest approach) distance.</summary>
-        public double Periapsis => SemiMajorAxis * (1 - Eccentricity);
+        /// <summary>Periapsis (closest approach) distance; 0 for a radial trajectory.</summary>
+        public double Periapsis => SemiLatusRectum > 0
+            ? SemiLatusRectum / (1 + Eccentricity)
+            : Eccentricity == 1 ? 0 : SemiMajorAxis * (1 - Eccentricity);
 
-        /// <summary>Apoapsis (farthest point) distance.</summary>
-        public double Apoapsis => SemiMajorAxis * (1 + Eccentricity);
+        /// <summary>Apoapsis (farthest point) distance; positive infinity for an unbound orbit.</summary>
+        public double Apoapsis => IsBound ? SemiMajorAxis * (1 + Eccentricity) : double.PositiveInfinity;
 
-        /// <summary>Whether this is a closed (bound) orbit.</summary>
-        public bool IsBound => Eccentricity < 1.0;
+        /// <summary>Whether this is a closed (bound) orbit, i.e. its energy is negative.</summary>
+        public bool IsBound => Eccentricity <= 1.0 && SemiMajorAxis > 0 && !double.IsPositiveInfinity(SemiMajorAxis);
 
         /// <summary>Whether this is a circular orbit.</summary>
         public bool IsCircular => Eccentricity < 0.01;
@@ -105,8 +120,8 @@ namespace Artemis.Forces
         #region Fields
 
         private readonly List<CelestialBody> _bodies;
-        private readonly Dictionary<string, OrbitalElements> _orbits;
-        private readonly Dictionary<string, double> _orbitEpochs = new();
+        // Relative state of each Kepler orbit at the moment it was taken.
+        private readonly Dictionary<string, (Vector3D R, Vector3D V, double Epoch)> _orbits;
         private readonly Dictionary<string, List<Vector3D>> _trajectoryHistory;
         private double _time;
 
@@ -151,7 +166,7 @@ namespace Artemis.Forces
         public OrbitalMechanics()
         {
             _bodies = new List<CelestialBody>();
-            _orbits = new Dictionary<string, OrbitalElements>();
+            _orbits = new Dictionary<string, (Vector3D, Vector3D, double)>();
             _trajectoryHistory = new Dictionary<string, List<Vector3D>>();
         }
 
@@ -175,7 +190,6 @@ namespace Artemis.Forces
         {
             _trajectoryHistory.Remove(body.Id);
             _orbits.Remove(body.Id);
-            _orbitEpochs.Remove(body.Id);
             return _bodies.Remove(body);
         }
 
@@ -194,7 +208,6 @@ namespace Artemis.Forces
         {
             _bodies.Clear();
             _orbits.Clear();
-            _orbitEpochs.Clear();
             _trajectoryHistory.Clear();
             _time = 0;
         }
@@ -301,77 +314,25 @@ namespace Artemis.Forces
 
         private void UpdateKepler(double deltaTime)
         {
-            // For each body with a parent, propagate using Kepler's equations
+            // For each body with a parent, propagate its two body state. The universal variable
+            // solver covers every conic, including radial ones (which rebound at the focus).
             foreach (var body in _bodies)
             {
                 if (body.IsFixed || body.Parent == null) continue;
 
-                if (!_orbits.TryGetValue(body.Id, out var elements))
+                if (!_orbits.TryGetValue(body.Id, out var orbit))
                 {
-                    // Calculate orbital elements from current state
-                    elements = CalculateOrbitalElements(body, body.Parent);
-                    _orbits[body.Id] = elements;
-                    _orbitEpochs[body.Id] = _time;
+                    orbit = (body.Position - body.Parent.Position, body.Velocity - body.Parent.Velocity, _time);
+                    _orbits[body.Id] = orbit;
                 }
 
-                // Propagate the mean anomaly to the end of this step, measured from the
-                // moment the elements were taken (not from the start of the simulation).
-                _orbitEpochs.TryGetValue(body.Id, out double epoch);
-                double meanMotion = 2 * Math.PI / elements.Period;
-                double meanAnomaly = elements.MeanAnomalyAtEpoch + meanMotion * (_time + deltaTime - epoch);
-
-                // Solve Kepler's equation for eccentric anomaly
-                double eccentricAnomaly = SolveKeplersEquation(meanAnomaly, elements.Eccentricity);
-
-                // Calculate true anomaly
-                double trueAnomaly = 2 * Math.Atan2(
-                    Math.Sqrt(1 + elements.Eccentricity) * Math.Sin(eccentricAnomaly / 2),
-                    Math.Sqrt(1 - elements.Eccentricity) * Math.Cos(eccentricAnomaly / 2)
-                );
-
-                // Calculate radius
-                double radius = elements.SemiMajorAxis * (1 - elements.Eccentricity * Math.Cos(eccentricAnomaly));
-
-                // Calculate position in orbital plane
-                double xOrbit = radius * Math.Cos(trueAnomaly);
-                double yOrbit = radius * Math.Sin(trueAnomaly);
-
-                // Rotate to 3D position
-                body.Position = body.Parent.Position + RotateOrbitToSpace(
-                    xOrbit, yOrbit,
-                    elements.LongitudeAscendingNode,
-                    elements.Inclination,
-                    elements.ArgumentOfPeriapsis
-                );
-
-                // Calculate velocity
-                double mu = body.Parent.Mu;
-                double p = elements.SemiMajorAxis * (1 - elements.Eccentricity * elements.Eccentricity);
-                double h = Math.Sqrt(mu * p);
-
-                double vxOrbit = -mu / h * Math.Sin(trueAnomaly);
-                double vyOrbit = mu / h * (elements.Eccentricity + Math.Cos(trueAnomaly));
-
-                body.Velocity = body.Parent.Velocity + RotateOrbitToSpace(
-                    vxOrbit, vyOrbit,
-                    elements.LongitudeAscendingNode,
-                    elements.Inclination,
-                    elements.ArgumentOfPeriapsis
-                );
+                // Always from the stored state, so errors do not build up step after step.
+                var r = orbit.R;
+                var v = orbit.V;
+                Kepler.Propagate(body.Parent.Mu, ref r, ref v, _time + deltaTime - orbit.Epoch);
+                body.Position = body.Parent.Position + r;
+                body.Velocity = body.Parent.Velocity + v;
             }
-        }
-
-        private double SolveKeplersEquation(double M, double e, int maxIterations = 30, double tolerance = 1e-10)
-        {
-            // Newton-Raphson method
-            double E = M;
-            for (int i = 0; i < maxIterations; i++)
-            {
-                double dE = (E - e * Math.Sin(E) - M) / (1 - e * Math.Cos(E));
-                E -= dE;
-                if (Math.Abs(dE) < tolerance) break;
-            }
-            return E;
         }
 
         private Vector3D RotateOrbitToSpace(double x, double y, double omega, double i, double w)
@@ -395,39 +356,56 @@ namespace Artemis.Forces
         #region Orbital Calculations
 
         /// <summary>
-        /// Calculates orbital elements from position and velocity.
+        /// Calculates orbital elements from position and velocity, for any conic. Unbound orbits
+        /// have an infinite <see cref="OrbitalElements.Period"/> and apoapsis. Without gravity or
+        /// with coincident bodies there is no orbit: everything is 0 and the period infinite.
         /// </summary>
         public OrbitalElements CalculateOrbitalElements(CelestialBody body, CelestialBody primary)
         {
             var r = body.Position - primary.Position;
             var v = body.Velocity - primary.Velocity;
             double mu = primary.Mu;
+            double rMag = r.Magnitude;
+            if (!(mu > 0) || !(rMag > 0)) return new OrbitalElements { Period = double.PositiveInfinity };
 
             // Specific angular momentum
             var h = Vector3D.Cross(r, v);
             double hMag = h.Magnitude;
+            bool radial = !(hMag > 1e-12 * rMag * v.Magnitude);
 
             // Eccentricity vector
-            var eVec = Vector3D.Cross(v, h) / mu - r.Normalized;
-            double e = eVec.Magnitude;
+            var eVec = radial ? r / -rMag : Vector3D.Cross(v, h) / mu - r / rMag;
+            double e = radial ? 1 : eVec.Magnitude;
+            double p = radial ? 0 : hMag * hMag / mu;
             const double circular = 1e-9;
 
-            // Semi-major axis
-            double rMag = r.Magnitude;
-            double vMag = v.Magnitude;
-            double energy = vMag * vMag / 2 - mu / rMag;
-            double a = -mu / (2 * energy);
+            // Semi-major axis, from 1/a which stays finite through the parabola.
+            double alpha = 2 / rMag - v.MagnitudeSquared / mu;
+            bool parabolic = Math.Abs(alpha * rMag) < 1e-12;
+            bool bound = !parabolic && alpha > 0;
+            double a = parabolic ? double.PositiveInfinity : 1 / alpha;
+            // Rounding must not leave the eccentricity on the wrong side of 1.
+            e = parabolic ? 1 : bound ? Math.Min(e, 1) : Math.Max(e, 1);
+
+            // Orbit normal; a radial line lies in many planes, take the one nearest the reference.
+            Vector3D normal;
+            if (radial)
+            {
+                var dir = r / rMag;
+                var up = new Vector3D(0, 0, 1) - dir * dir.Z;
+                normal = up.Magnitude > 1e-6 ? up.Normalized : Vector3D.Cross(dir, new Vector3D(1, 0, 0)).Normalized;
+            }
+            else normal = h / hMag;
 
             // Inclination from the reference normal (+Z, the XY plane is the reference plane).
-            var normal = h / hMag;
             double inc = Math.Acos(Math.Max(-1.0, Math.Min(1.0, normal.Z)));
 
             // Ascending node direction, or +X for equatorial orbits.
-            var n = Vector3D.Cross(new Vector3D(0, 0, 1), h);
+            var n = Vector3D.Cross(new Vector3D(0, 0, 1), normal);
             double nMag = n.Magnitude;
             double omega = 0;
             var node = new Vector3D(1, 0, 0);
-            if (nMag > 1e-10 * hMag)
+            if (nMag > 1e-10)
             {
                 node = n / nMag;
                 omega = Math.Atan2(node.Y, node.X);
@@ -443,30 +421,44 @@ namespace Artemis.Forces
                 if (w < 0) w += 2 * Math.PI;
             }
 
-            // True anomaly: angle from periapsis to the current position.
-            double trueAnomaly = Math.Atan2(Vector3D.Dot(r, ahead), Vector3D.Dot(r, node)) - w;
-
-            // Eccentric anomaly
-            double E = 2 * Math.Atan2(
-                Math.Sqrt(1 - e) * Math.Sin(trueAnomaly / 2),
-                Math.Sqrt(1 + e) * Math.Cos(trueAnomaly / 2)
-            );
-
-            // Mean anomaly
-            double M = E - e * Math.Sin(E);
-
-            // Period
-            double period = 2 * Math.PI * Math.Sqrt(a * a * a / mu);
+            double rv = Vector3D.Dot(r, v);
+            double M;
+            if (parabolic)
+            {
+                double D = radial ? 0 : rv / Math.Sqrt(mu * p);
+                M = D + D * D * D / 3;
+            }
+            else if (bound)
+            {
+                double E;
+                if (e < 0.5)
+                {
+                    // From the true anomaly, which is well defined down to circles.
+                    double trueAnomaly = Math.Atan2(Vector3D.Dot(r, ahead), Vector3D.Dot(r, node)) - w;
+                    E = 2 * Math.Atan2(
+                        Math.Sqrt(1 - e) * Math.Sin(trueAnomaly / 2),
+                        Math.Sqrt(1 + e) * Math.Cos(trueAnomaly / 2));
+                }
+                else E = Math.Atan2(rv / Math.Sqrt(mu * a), 1 - rMag / a);
+                M = E - e * Math.Sin(E);
+            }
+            else
+            {
+                double sinhH = rv / Math.Sqrt(-mu * a) / e;
+                double H = Math.Sign(sinhH) * Math.Log(Math.Abs(sinhH) + Math.Sqrt(sinhH * sinhH + 1));
+                M = e * sinhH - H;
+            }
 
             return new OrbitalElements
             {
                 SemiMajorAxis = a,
+                SemiLatusRectum = p,
                 Eccentricity = e,
                 Inclination = inc,
                 LongitudeAscendingNode = omega,
                 ArgumentOfPeriapsis = w,
                 MeanAnomalyAtEpoch = M,
-                Period = period
+                Period = bound ? 2 * Math.PI * Math.Sqrt(a * a * a / mu) : double.PositiveInfinity
             };
         }
 
@@ -488,9 +480,7 @@ namespace Artemis.Forces
             body.Velocity = primary.Velocity + new Vector3D(vx, vy, vz);
             body.Parent = primary;
 
-            // Update orbital elements
-            _orbits[body.Id] = CalculateOrbitalElements(body, primary);
-            _orbitEpochs[body.Id] = _time;
+            StoreOrbit(body, primary);
         }
 
         /// <summary>
@@ -520,9 +510,11 @@ namespace Artemis.Forces
             body.Velocity = primary.Velocity + velDir * orbitalSpeed;
 
             body.Parent = primary;
-            _orbits[body.Id] = CalculateOrbitalElements(body, primary);
-            _orbitEpochs[body.Id] = _time;
+            StoreOrbit(body, primary);
         }
+
+        private void StoreOrbit(CelestialBody body, CelestialBody primary) =>
+            _orbits[body.Id] = (body.Position - primary.Position, body.Velocity - primary.Velocity, _time);
 
         /// <summary>
         /// Calculates the velocity needed for a Hohmann transfer orbit.

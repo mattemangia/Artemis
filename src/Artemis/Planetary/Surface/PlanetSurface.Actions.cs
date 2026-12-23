@@ -62,7 +62,7 @@ namespace Artemis.Planetary.Surface
                 _dust = Math.Min(30, _dust + 3 * Math.Sqrt(energy / 4e23) * 5.1e14 / SurfaceArea);
 
             // Air blown off by giant impacts.
-            double planetMass = gravity * Radius * Radius / PlanetPhysics.Gravitational;
+            double planetMass = gravity * Radius * Radius / (PlanetPhysics.Gravitational * Environment.GravityMultiplier);
             double escape = Finite(Environment.EscapeVelocity, 10, 3e8);
             double loss = Math.Min(0.6, 4 * energy / (0.5 * planetMass * escape * escape));
             if (loss > 1e-6)

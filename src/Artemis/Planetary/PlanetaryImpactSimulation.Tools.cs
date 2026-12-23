@@ -426,7 +426,7 @@ namespace Artemis.Planetary
             var main = clumps[0];
             o.LargestMass = main.Mass;
             o.SecondMass = clumps.Count > 1 ? clumps[1].Mass : 0;
-            double mu = Kepler.G * main.Mass;
+            double mu = G * main.Mass;
             for (int i = 0; i < Count; i++)
             {
                 if (of[i] == 0) continue;
@@ -449,7 +449,7 @@ namespace Artemis.Planetary
             {
                 Kind = kind, Mass = c.Mass, Radius = c.Radius, Composition = k, Position = c.Position, Velocity = c.Velocity,
                 SurfaceTemperature = c.SurfaceTemperature, CoreTemperature = c.CoreTemperature,
-                Name = "Remnant", NameIt = "Residuo",
+                Name = "Remnant", NameIt = "Residuo", GravityMultiplier = _gravity,
             };
             double l = c.Spin.Magnitude;
             if (l > 0)

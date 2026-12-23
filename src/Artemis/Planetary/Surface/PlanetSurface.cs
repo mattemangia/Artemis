@@ -327,6 +327,8 @@ namespace Artemis.Planetary.Surface
             internal float[] Elevation = null!, Initial = null!, Theta = null!, Biomass = null!, Fire = null!, Cloud = null!, Steam = null!;
             internal double[] Water = null!, Ice = null!, Lava = null!, Gas = null!, Condensed = null!, Escaped = null!, Scalars = null!;
             internal float[] FluxX = null!, FluxY = null!;
+            internal int Seed;
+            internal double VolcanicDrift;
             internal SurfaceCrater[] Craters = null!;
             internal StarLight[] Stars = null!;
             internal object[] Fronts = null!;
@@ -345,12 +347,14 @@ namespace Artemis.Planetary.Surface
                 Water = (double[])_water.Clone(), Ice = (double[])_ice.Clone(), Lava = (double[])_lava.Clone(),
                 Gas = (double[])_gas.Clone(), Condensed = (double[])_condensed.Clone(), Escaped = (double[])_escaped.Clone(),
                 FluxX = (float[])_qx.Clone(), FluxY = (float[])_qy.Clone(),
-                Craters = _craters.ToArray(), Stars = e.Stars.ToArray(), Globals = _globals,
+                Craters = _craters.ToArray(), Stars = e.Stars.ToArray(), Globals = _globals, Seed = _seed, VolcanicDrift = _volcanicDrift,
                 Scalars = new[]
                 {
                     Time, RotationAngle, _crustCarbon, _impactorMass, _waterAdded, _gasAdded, _outgassed, _dust, _waveTime,
                     _magmaPool, _geologyTime, _volcanoState, e.Gravity, e.RotationPeriod, e.CoreHeatFlux, e.TidalHeatFlux,
-                    e.EscapeVelocity, e.CoreTemperature, e.MagneticFieldOverride, e.RockAlbedo, e.Obliquity, e.OrbitalPeriod, _waterPending, _airPending, _parity ? 1 : 0, _runoffPending
+                    e.EscapeVelocity, e.CoreTemperature, e.MagneticFieldOverride, e.RockAlbedo, e.Obliquity, e.OrbitalPeriod, _waterPending, _airPending, _parity ? 1 : 0, _runoffPending,
+                    _seaLevel, _lapse, // from the last step: temperatures read before the next one use them
+                    _tableGravity, _tableDryPressure // the vapour table is kept while the pressure barely changes
                 }
             };
         }
@@ -372,7 +376,8 @@ namespace Artemis.Planetary.Surface
             var e = Environment;
             e.Stars.Clear(); e.Stars.AddRange(s.Stars);
             _globals = s.Globals;
-            _seaLevel = s.Globals.WaterLevel; // starting guess of the next level search
+            if (s.Seed != _seed) InitGeology(s.Seed);
+            _volcanicDrift = s.VolcanicDrift;
             var v = s.Scalars;
             Time = v[0]; RotationAngle = v[1]; _crustCarbon = v[2]; _impactorMass = v[3]; _waterAdded = v[4];
             _gasAdded = v[5]; _outgassed = v[6]; _dust = v[7]; _waveTime = v[8]; _magmaPool = v[9]; _geologyTime = v[10];
@@ -380,6 +385,9 @@ namespace Artemis.Planetary.Surface
             e.EscapeVelocity = v[16]; e.CoreTemperature = v[17]; e.MagneticFieldOverride = v[18]; e.RockAlbedo = v[19];
             e.Obliquity = v[20]; e.OrbitalPeriod = v[21];
             _waterPending = v[22]; _airPending = v[23]; _parity = v[24] != 0; _runoffPending = v[25];
+            _seaLevel = v[26]; _lapse = v[27];
+            _tableGravity = -1;
+            if (v[28] > 0) BuildVapourTable(v[28], v[29]);
             MarkTerrainDirty();
         }
 

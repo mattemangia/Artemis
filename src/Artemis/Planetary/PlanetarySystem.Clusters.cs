@@ -48,6 +48,7 @@ namespace Artemis.Planetary
 
         private readonly List<Preparation> _preparations = new();
         private Preparation? _waiting;
+        private (CelestialBody? A, CelestialBody? B) _resume;   // waiting collision of a state just read
 
         /// <summary>Build particle bodies inside <see cref="Advance"/> (tests, headless) instead of in the background.</summary>
         public bool BlockingPreparation { get; set; }
@@ -100,7 +101,7 @@ namespace Artemis.Planetary
                 counts = new[] { ImpactParticles };
                 return;
             }
-            double gm = Kepler.G * (a.Mass + b.Mass);
+            double gm = G * (a.Mass + b.Mass);
             speed = PlanetaryImpactSimulation.ContactSpeed(gm, a.Radius + b.Radius, (b.Position - a.Position).Magnitude,
                 (b.Velocity - a.Velocity).Magnitude);
             if (cluster != null)
@@ -158,7 +159,7 @@ namespace Artemis.Planetary
                     double roche = RocheDistance(b, a);
                     if (!a.IsCluster && roche > 0 && b.Kind != BodyKind.Star && distance < 3 * roche
                         && (distance - roche) / closing < PreparationHorizon
-                        && Kepler.Periapsis(Kepler.G * (a.Mass + b.Mass), r, v) < roche)
+                        && Kepler.Periapsis(G * (a.Mass + b.Mass), r, v) < roche)
                     {
                         Ensure(b, null);
                         continue;
@@ -167,7 +168,7 @@ namespace Artemis.Planetary
                     if ((distance - radii) / closing > PreparationHorizon) continue;
                     if (!a.IsCluster && !IsGiantPair(a, b)) continue;
                     if (a.IsCluster && b.Mass * 10 < a.Mass * GiantImpactMassRatio) continue;
-                    if (Kepler.Periapsis(Kepler.G * (a.Mass + b.Mass), r, v) < 1.1 * radii) Ensure(a, b);
+                    if (Kepler.Periapsis(G * (a.Mass + b.Mass), r, v) < 1.1 * radii) Ensure(a, b);
                 }
             }
         }
@@ -175,6 +176,11 @@ namespace Artemis.Planetary
         // Carries out the collision or disruption that was waiting for its particles.
         private bool ResumeWaiting()
         {
+            if (_resume.A != null)
+            {
+                _waiting = Ensure(_resume.A, _resume.B);
+                _resume = default;
+            }
             var w = _waiting;
             if (w == null) return true;
             if (!w.Job.IsReady) return false;
@@ -191,10 +197,10 @@ namespace Artemis.Planetary
             if (job == null) return false;
             _preparations.RemoveAll(p => p.A == big || p.B == big || (small != null && (p.A == small || p.B == small)));
             PlanetaryImpactSimulation sim;
-            if (small != null) sim = PlanetaryImpactSimulation.FromBodies(big, small, ImpactParticles, ImpactDimensions, job);
+            if (small != null) sim = PlanetaryImpactSimulation.FromBodies(big, small, ImpactParticles, ImpactDimensions, job, ShapeOf);
             else
             {
-                sim = new PlanetaryImpactSimulation(ImpactDimensions) { Origin = big.Position, FrameVelocity = big.Velocity };
+                sim = new PlanetaryImpactSimulation(ImpactDimensions) { Origin = big.Position, FrameVelocity = big.Velocity, ShapeOf = ShapeOf };
                 sim.AddPrepared(job, 0, big, 0);
             }
             var proxy = big.Clone();
@@ -222,10 +228,10 @@ namespace Artemis.Planetary
             return true;
         }
 
-        private static void SetSettleTimes(ImpactCluster c)
+        private void SetSettleTimes(ImpactCluster c)
         {
             double r = c.Sources[0].Radius;
-            double freeFall = Math.Sqrt(r * r * r / (Kepler.G * c.Proxy.Mass));
+            double freeFall = Math.Sqrt(r * r * r / (G * c.Proxy.Mass));
             c.Age = 0;
             c.MinimumAge = 30 * freeFall;
             c.MaximumAge = 120 * freeFall;
@@ -263,6 +269,7 @@ namespace Artemis.Planetary
             }
             else
             {
+                sim.ShapeOf = ShapeOf;
                 sim.AddPrepared(job!, 0, body, (other.Velocity - proxy.Velocity).Magnitude);
                 cluster.Sources.Add(body);
             }
@@ -386,7 +393,7 @@ namespace Artemis.Planetary
                     if (clumps[i].Mass < 0.05 * proxy.Mass) break;
                     var r = clumps[i].Position - clumps[0].Position;
                     var v = clumps[i].Velocity - clumps[0].Velocity;
-                    if (Kepler.Periapsis(Kepler.G * clumps[0].Mass, r, v) < 1.2 * (clumps[0].Radius + clumps[i].Radius)
+                    if (Kepler.Periapsis(G * clumps[0].Mass, r, v) < 1.2 * (clumps[0].Radius + clumps[i].Radius)
                         && r.Magnitude < 10 * clumps[0].Radius) quiet = false;
                 }
                 if (quiet) Collapse(c);
@@ -427,7 +434,7 @@ namespace Artemis.Planetary
                     // A lump still touching the main one, or falling back onto it, is part of it.
                     var r = clumps[i].Position - clumps[0].Position;
                     var v = clumps[i].Velocity - clumps[0].Velocity;
-                    double contact = 1.5 * (clumps[0].Radius + clumps[i].Radius), gm = Kepler.G * clumps[0].Mass;
+                    double contact = 1.5 * (clumps[0].Radius + clumps[i].Radius), gm = G * clumps[0].Mass;
                     if (r.Magnitude < contact || (v.MagnitudeSquared / 2 < gm / r.Magnitude && Kepler.Periapsis(gm, r, v) < contact))
                     {
                         absorb[i] = true;
@@ -459,7 +466,7 @@ namespace Artemis.Planetary
             var loose = new List<(Vector3D, Vector3D, double)>();
             var mainPosition = main.Position;
             var mainVelocity = main.Velocity;
-            double mu = Kepler.G * main.Mass, radius = main.Radius, mainMass = main.Mass;
+            double mu = G * main.Mass, radius = main.Radius, mainMass = main.Mass;
             var accretedMomentum = main.Velocity * main.Mass;
             var accretedCentre = main.Position * main.Mass;
             double total = main.Mass;
@@ -501,7 +508,7 @@ namespace Artemis.Planetary
             {
                 var r = x - main.Position;
                 var w = v - main.Velocity;
-                bool bound = w.MagnitudeSquared / 2 < Kepler.G * main.Mass / r.Magnitude;
+                bool bound = w.MagnitudeSquared / 2 < G * main.Mass / r.Magnitude;
                 AddParticle(bound ? main : central, x, v, ParticleDebris, m);
             }
             _events.Add(new PlanetaryEvent { Kind = PlanetaryEventKind.ClusterSettled, Time = Time, Target = main, Position = main.Position });
@@ -535,7 +542,7 @@ namespace Artemis.Planetary
         {
             var s = new SystemSnapshot
             {
-                Time = Time, NextTrail = _nextTrail, Lag = _particleLag, Escaped = EscapedMass, Evaporated = EvaporatedMass,
+                Gravity = _gravityMultiplier, Time = Time, NextTrail = _nextTrail, Lag = _particleLag, Escaped = EscapedMass, Evaporated = EvaporatedMass,
                 Momentum = LedgerMomentum, Accreted = AccretedMass, Count = ParticleCount,
                 Last = new ReadOnlySpan<Vector3D>(_last, 0, ParticleCount).ToArray(),
                 R = new ReadOnlySpan<Vector3D>(_pr, 0, ParticleCount).ToArray(),
@@ -561,6 +568,8 @@ namespace Artemis.Planetary
             _clusters.Clear();
             _preparations.Clear();
             _waiting = null;
+            _resume = default;
+            _gravityMultiplier = s.Gravity;
             foreach (var b in s.Bodies) { var c = b.Clone(); c.IsCluster = b.IsCluster; _bodies.Add(c); }
             for (int i = 0; i < _bodies.Count; i++)
                 if (s.Bodies[i].Primary != null) _bodies[i].Primary = _bodies[s.Bodies.IndexOf(s.Bodies[i].Primary!)];
@@ -575,6 +584,7 @@ namespace Artemis.Planetary
             {
                 cluster.Proxy = _bodies[proxy];
                 cluster.Simulation.Restore(snapshot);
+                cluster.Simulation.GravityMultiplier = s.Gravity;
                 cluster.Age = age;
                 cluster.Sources.Clear();
                 cluster.Sources.AddRange(sources);
@@ -588,7 +598,7 @@ namespace Artemis.Planetary
     /// <summary>Saved state of a <see cref="PlanetarySystem"/>.</summary>
     public sealed class SystemSnapshot
     {
-        internal double Time, NextTrail, Lag, Escaped, Evaporated, Accreted;
+        internal double Gravity = 1, Time, NextTrail, Lag, Escaped, Evaporated, Accreted;
         internal Vector3D Momentum;
         internal int Count;
         internal Vector3D[] Last = Array.Empty<Vector3D>(), R = Array.Empty<Vector3D>(), V = Array.Empty<Vector3D>(), A = Array.Empty<Vector3D>();
