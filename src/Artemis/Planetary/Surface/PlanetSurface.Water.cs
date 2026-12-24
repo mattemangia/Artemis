@@ -254,11 +254,13 @@ namespace Artemis.Planetary.Surface
                     if (_theta[k] - LapseOffset(k) < PlanetPhysics.FreezingPoint)
                     {
                         _ice[k] += depth;
-                        // Ice sheets flow: beyond 3.5 km the excess leaves as meltwater/icebergs.
-                        if (_ice[k] > 3500 && _elevation[k] >= _seaLevel)
+                        // Ice sheets flow: beyond 3.5 km the excess leaves as meltwater/icebergs. A crust of ice that
+                        // the world was made with (Europa) is no sheet, and stays as it is under the new frost.
+                        double sheet = 3500 + _native[k];
+                        if (_ice[k] > sheet && _elevation[k] >= _seaLevel)
                         {
-                            _water[k] += _ice[k] - 3500;
-                            _ice[k] = 3500;
+                            _water[k] += _ice[k] - sheet;
+                            _ice[k] = sheet;
                         }
                     }
                     else _water[k] += depth;

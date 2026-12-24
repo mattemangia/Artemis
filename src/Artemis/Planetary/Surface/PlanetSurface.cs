@@ -96,6 +96,7 @@ namespace Artemis.Planetary.Surface
             _fire = new float[_n];
             _cloud = new float[_n];
             _steam = new float[_n];
+            _native = new float[_n];
             _water = new double[_n];
             _ice = new double[_n];
             _lava = new double[_n];
@@ -290,9 +291,10 @@ namespace Artemis.Planetary.Surface
             if (stateRgba.Length < _n * 4 || height.Length < _n) throw new ArgumentException("Render buffers are too small.");
             for (int k = 0; k < _n; k++)
             {
-                double hot = Math.Max((SurfaceTemperature(k) - 700) / 1300.0, Math.Min(1, _lava[k] * 2));
+                // Rock shows no light of its own below some 800 K: Venus, at 737 K, is not streaked with lava.
+                double hot = Math.Max((SurfaceTemperature(k) - 800) / 1200.0, Math.Min(1, _lava[k] * 2));
                 double glow = hot > 0 ? 0.3 + 0.7 * hot : _fire[k] * 0.25;
-                stateRgba[4 * k] = ToByte(_ice[k] / 0.5);
+                stateRgba[4 * k] = ToByte(FreshIce(k) / 0.5);
                 stateRgba[4 * k + 1] = ToByte(glow);
                 stateRgba[4 * k + 2] = ToByte(_biomass[k] / 8.0);
                 stateRgba[4 * k + 3] = ToByte(_cloud[k]);
@@ -328,6 +330,7 @@ namespace Artemis.Planetary.Surface
             internal double[] Water = null!, Ice = null!, Lava = null!, Gas = null!, Condensed = null!, Escaped = null!, Scalars = null!;
             internal float[] FluxX = null!, FluxY = null!;
             internal SeaWaveField? Sea; // written apart, see WriteSeaWaves
+            internal float[]? Native; // written apart, see WriteNativeIce
             internal int Seed;
             internal double VolcanicDrift;
             internal SurfaceCrater[] Craters = null!;
@@ -342,7 +345,7 @@ namespace Artemis.Planetary.Surface
             var e = Environment;
             return new Snapshot
             {
-                Sea = _sea?.Clone(_pool),
+                Sea = _sea?.Clone(_pool), Native = (float[])_native.Clone(),
                 Elevation = (float[])_elevation.Clone(), Initial = (float[])_initialElevation.Clone(), Theta = (float[])_theta.Clone(),
                 Biomass = (float[])_biomass.Clone(), Fire = (float[])_fire.Clone(), Cloud = (float[])_cloud.Clone(),
                 Steam = (float[])_steam.Clone(), Fronts = _fronts.ConvertAll(f => (object)f.Clone()).ToArray(),
@@ -368,6 +371,8 @@ namespace Artemis.Planetary.Surface
             s.Elevation.CopyTo(_elevation, 0); s.Initial.CopyTo(_initialElevation, 0); s.Theta.CopyTo(_theta, 0);
             s.Biomass.CopyTo(_biomass, 0); s.Fire.CopyTo(_fire, 0); s.Cloud.CopyTo(_cloud, 0);
             s.Steam.CopyTo(_steam, 0);
+            Array.Clear(_native, 0, _n);
+            s.Native?.CopyTo(_native, 0);
             _steaming = Array.Exists(_steam, v => v > 0);
             _fronts.Clear();
             foreach (HeatFront f in s.Fronts) _fronts.Add(f.Clone());

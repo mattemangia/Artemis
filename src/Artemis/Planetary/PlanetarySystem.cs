@@ -728,9 +728,18 @@ namespace Artemis.Planetary
             double l = momentum.Magnitude;
             if (l <= 0) { b.SpinPeriod = 0; return; }
             double period = 0.4 * b.Mass * b.Radius * b.Radius * 2 * Math.PI / l;
-            b.SpinAxis = momentum / l;
             // Faster than break-up is shed as debris by the next physics update.
-            b.SpinPeriod = Math.Max(period, 0.7 * b.BreakUpPeriod);
+            period = Math.Max(period, 0.7 * b.BreakUpPeriod);
+            var axis = momentum / l;
+            // The axis must not jump to the other pole, or the whole surface would turn over with it: a body that
+            // turns backwards (Venus, Uranus) keeps its north and its negative period.
+            if (b.SpinPeriod != 0 && Vector3D.Dot(axis, b.SpinAxis) < 0)
+            {
+                axis = -axis;
+                period = -period;
+            }
+            b.SpinAxis = axis;
+            b.SpinPeriod = period;
         }
 
         /// <summary>
