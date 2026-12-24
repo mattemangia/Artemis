@@ -36,6 +36,8 @@ namespace Artemis.Matter
         public float Coupling = 40f;
         /// <summary>Multiplier of the air drag of bonded particles at full strength.</summary>
         public float SolidDrag = 6f;
+        /// <summary>The same in the jet behind the duct, which pushes much harder than its speed alone would.</summary>
+        public float JetDrag = 6f;
         /// <summary>Temperature of the exhaust air, K; 0 heats nothing.</summary>
         public float Temperature;
         /// <summary>Rate (1/s) at which an exposed particle takes the temperature of hotter air.</summary>
@@ -321,10 +323,10 @@ namespace Artemis.Matter
                 if (!f.Sample(p, out Vector3 u, out float w) || Array.IndexOf(f.Exclude, body) >= 0) continue;
                 any = true;
                 air += u;
-                boost = MathF.Max(boost, 1f + (f.SolidDrag - 1f) * w);
                 if (loose) grip = MathF.Max(grip, f.Coupling * w * MathF.Min(2f, MathF.Sqrt(1000f * _cellVolume / mass)));
                 Vector3 d = p - f.Origin;
                 float s = (d.X * f.Axis.X + d.Y * f.Axis.Y + d.Z * f.Axis.Z) / f.Length;
+                boost = MathF.Max(boost, 1f + ((s > 1f ? f.JetDrag : f.SolidDrag) - 1f) * w);
                 if (f.Temperature > 0 && s > f.BurnerStart)
                 {
                     float ambient = Settings.AmbientTemperature;
@@ -351,7 +353,7 @@ namespace Artemis.Matter
                 Write(w, f.Origin); Write(w, f.Axis);
                 w.Write(f.Radius); w.Write(f.CoreRadius); w.Write(f.Length); w.Write(f.Reach); w.Write(f.IntakeSpeed); w.Write(f.Speed);
                 w.Write(f.JetLength); w.Write(f.Spread); w.Write(f.Coupling); w.Write(f.SolidDrag); w.Write(f.Temperature); w.Write(f.Heating);
-                w.Write(f.BurnerStart); w.Write(f.BurnerEnd); w.Write(f.BurnerTemperature); w.Write(f.Turbulence);
+                w.Write(f.BurnerStart); w.Write(f.BurnerEnd); w.Write(f.BurnerTemperature); w.Write(f.Turbulence); w.Write(f.JetDrag);
                 WriteList(w, f.Exclude);
             }
         }
@@ -372,7 +374,7 @@ namespace Artemis.Matter
                     JetLength = Real(r.ReadSingle()), Spread = Real(r.ReadSingle()), Coupling = Real(r.ReadSingle()),
                     SolidDrag = Real(r.ReadSingle()), Temperature = Real(r.ReadSingle()), Heating = Real(r.ReadSingle()),
                     BurnerStart = Real(r.ReadSingle()), BurnerEnd = Real(r.ReadSingle()), BurnerTemperature = Real(r.ReadSingle()),
-                    Turbulence = Real(r.ReadSingle()),
+                    Turbulence = Real(r.ReadSingle()), JetDrag = Real(r.ReadSingle()),
                 };
                 f.Exclude = ReadList(r, 100_000);
                 Validate(f);
