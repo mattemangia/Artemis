@@ -282,7 +282,8 @@ namespace Artemis.Planetary.Surface
             double minDx = dxEq * 0.2;
             for (int j = 0; j < Height; j++) _subDx[j] = (float)Math.Max(dxEq * _cosLat[j], minDx);
             double stable = 0.6 * Math.Min(dy, minDx) / Math.Sqrt(_gravity * deepest) / 1.415;
-            int steps = (int)Math.Max(1, Math.Min(6, Math.Ceiling(dt / stable)));
+            // Enough for the true wave speed up to about an hour of simulated time per call.
+            int steps = (int)Math.Max(1, Math.Min(48, Math.Ceiling(dt / stable)));
             _subDy = (float)dy;
             _subDt = (float)Math.Min(stable, dt / steps);
             for (int s = 0; s < steps; s++)

@@ -321,6 +321,8 @@ namespace Artemis.Planetary
         StageChanged,
         /// <summary>A body that gathered its surroundings has become a planet.</summary>
         PlanetFormed,
+        /// <summary>A small body broke up and burst in the air, leaving no crater.</summary>
+        Airburst,
     }
 
     /// <summary>Event raised by a <see cref="PlanetarySystem"/>.</summary>
@@ -344,5 +346,7 @@ namespace Artemis.Planetary
         public double Energy;
         /// <summary>Crater created, if any.</summary>
         public Crater? Crater;
+        /// <summary>Height of an airburst above the ground, m.</summary>
+        public double Altitude;
     }
 }

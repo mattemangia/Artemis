@@ -575,7 +575,15 @@ namespace Artemis.Planetary
             }
 
             bool solid = !absorbing && big.Kind != BodyKind.GasGiant && big.Kind != BodyKind.IceGiant && big.Kind != BodyKind.Star;
-            if (solid)
+            double? burst = solid ? AirburstAltitude(big, small, speed, angle) : null;
+            if (burst is { } altitude)
+            {
+                // The energy goes into the air: no crater and nothing thrown out of the ground.
+                ev.Kind = PlanetaryEventKind.Airburst;
+                ev.Altitude = altitude;
+                solid = false;
+            }
+            else if (solid)
             {
                 ev.Kind = PlanetaryEventKind.Crater;
                 ev.Crater = MakeCrater(big, small, dir, speed, angle);

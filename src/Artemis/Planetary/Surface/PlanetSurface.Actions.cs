@@ -53,7 +53,9 @@ namespace Artemis.Planetary.Surface
             };
             _craters.Add(crater);
 
-            Excavate(centre, diameter / 2, depth, melt);
+            bool deep = _water[at] > 200;
+            Excavate(centre, diameter / 2, depth, melt, !deep);
+            if (deep) OceanCavity(centre, energy, radius, density, speed, sin, gravity);
             if (gradual) _fronts.Add(NewFront(centre, diameter / 2, energy));
             else ThermalPulse(centre, diameter / 2, energy);
 
@@ -79,7 +81,7 @@ namespace Artemis.Planetary.Surface
         }
 
         // Bowl plus ejecta blanket (thickness ~ r^-3); ejected rock volume matches the excavated one.
-        private void Excavate(Vector3 centre, double craterRadius, double depth, double meltVolume)
+        private void Excavate(Vector3 centre, double craterRadius, double depth, double meltVolume, bool throwWater)
         {
             double angular = craterRadius / Radius;
             double dLat = Math.PI / Height;
@@ -133,7 +135,7 @@ namespace Artemis.Planetary.Surface
                 _elevation[centreCell] -= (float)(depth * Math.Min(1, Math.PI * craterRadius * craterRadius / _rowArea[centreCell / Width]));
                 _lava[centreCell] += meltVolume / _rowArea[centreCell / Width];
             }
-            ThrowWater(centre, drawn, angular);
+            if (throwWater) ThrowWater(centre, drawn, angular);
         }
 
         // Moves water out of the cavity into a surrounding ring, conserving volume.
