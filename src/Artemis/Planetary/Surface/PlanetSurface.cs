@@ -331,6 +331,7 @@ namespace Artemis.Planetary.Surface
             internal float[] FluxX = null!, FluxY = null!;
             internal SeaWaveField? Sea; // written apart, see WriteSeaWaves
             internal float[]? Native; // written apart, see WriteNativeIce
+            internal float[]? NativeBiomass; // written apart, see WriteNativeBiomass
             internal int Seed;
             internal double VolcanicDrift;
             internal SurfaceCrater[] Craters = null!;
@@ -346,6 +347,7 @@ namespace Artemis.Planetary.Surface
             return new Snapshot
             {
                 Sea = _sea?.Clone(_pool), Native = (float[])_native.Clone(),
+                NativeBiomass = (float[]?)_nativeBiomass?.Clone(),
                 Elevation = (float[])_elevation.Clone(), Initial = (float[])_initialElevation.Clone(), Theta = (float[])_theta.Clone(),
                 Biomass = (float[])_biomass.Clone(), Fire = (float[])_fire.Clone(), Cloud = (float[])_cloud.Clone(),
                 Steam = (float[])_steam.Clone(), Fronts = _fronts.ConvertAll(f => (object)f.Clone()).ToArray(),
@@ -373,6 +375,7 @@ namespace Artemis.Planetary.Surface
             s.Steam.CopyTo(_steam, 0);
             Array.Clear(_native, 0, _n);
             s.Native?.CopyTo(_native, 0);
+            _nativeBiomass = (float[]?)s.NativeBiomass?.Clone();
             _steaming = Array.Exists(_steam, v => v > 0);
             _fronts.Clear();
             foreach (HeatFront f in s.Fronts) _fronts.Add(f.Clone());

@@ -284,7 +284,7 @@ namespace Artemis.Planetary.Surface
 
                 // Surface albedo.
                 double albedo = _rockAlbedo;
-                double bio = _biomass[k];
+                double bio = Grown(_biomass, k);
                 if (bio > 0) albedo += (0.13 - albedo) * Math.Min(1, bio / 4);
                 if (water > 0) albedo += (0.06 - albedo) * Math.Min(1, water);
                 if (ice > _native[k]) albedo += (0.62 - albedo) * Math.Min(1, (ice - _native[k]) / 0.5);

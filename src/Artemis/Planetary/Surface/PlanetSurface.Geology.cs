@@ -143,9 +143,10 @@ namespace Artemis.Planetary.Surface
                     float fire = _fire[k];
                     if (b <= 0 && fire <= 0)
                     {
-                        float n = _bioScratch[j * Width + (i + 1) % Width] + _bioScratch[j * Width + (i + Width - 1) % Width]
-                                  + (j > 0 ? _bioScratch[k - Width] : 0) + (j < Height - 1 ? _bioScratch[k + Width] : 0);
-                        if (n <= 0) continue;
+                        float n = Grown(_bioScratch, j * Width + (i + 1) % Width) + Grown(_bioScratch, j * Width + (i + Width - 1) % Width)
+                                  + (j > 0 ? Grown(_bioScratch, k - Width) : 0) + (j < Height - 1 ? Grown(_bioScratch, k + Width) : 0);
+                        // Burnt ground of a native forest grows back by itself.
+                        if (n <= 0 && !(_nativeBiomass?[k] > 0)) continue;
                     }
                     double t = SurfaceTemperature(k);
                     if (t > 520 && b > 0 && canBurn) fire = 1;
@@ -174,15 +175,22 @@ namespace Artemis.Planetary.Surface
 
                     double neighbours = b;
                     if (b <= 0)
-                        neighbours = 0.01 * (_bioScratch[j * Width + (i + 1) % Width] + _bioScratch[j * Width + (i + Width - 1) % Width]
-                                             + (j > 0 ? _bioScratch[k - Width] : 0) + (j < Height - 1 ? _bioScratch[k + Width] : 0));
+                        // Only what grew beyond a world's own vegetation spreads: its forests do not creep into its deserts.
+                        neighbours = 0.01 * (Grown(_bioScratch, j * Width + (i + 1) % Width) + Grown(_bioScratch, j * Width + (i + Width - 1) % Width)
+                                             + (j > 0 ? Grown(_bioScratch, k - Width) : 0) + (j < Height - 1 ? Grown(_bioScratch, k + Width) : 0));
 
                     bool habitable = t > 263 && t < 318 && _ice[k] < 0.5 && _water[k] < 5 && _lava[k] <= 0 && co2 > 5;
+                    float own = _nativeBiomass?[k] ?? 0;
+                    // Native vegetation sleeps through a cold season instead of dying of it.
+                    bool dormant = own > 0 && !habitable && t > 225 && t <= 263 && _lava[k] <= 0 && _water[k] < 5;
                     double change;
-                    if (habitable)
+                    if (dormant) change = 0;
+                    else if (habitable)
                     {
                         double comfort = 1 - Math.Pow((t - 296) / 34, 2);
                         double capacity = 10 * Math.Max(0, comfort) * Math.Min(1, _rainBelt[j] * 0.8 + _water[k]);
+                        // Where the world had vegetation of its own, that much is what the ground bears.
+                        if (own > 0) capacity = b > own ? Math.Max(own, capacity) : own;
                         change = (capacity - neighbours) * grow;
                         if (b <= 0) change = Math.Max(0, change * 0.05);
                     }
