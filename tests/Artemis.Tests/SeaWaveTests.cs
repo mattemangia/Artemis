@@ -206,6 +206,54 @@ public class SeaWaveTests(ITestOutputHelper output)
         Assert.True(f.Peak < 2 * peak);
     }
 
+    // A wall along a meridian with one gap: what gets through, on a grid too coarse to draw the gap, against one four
+    // times finer that draws it.
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(1.5)]
+    public void AStraitNarrowerThanACellLetsItsShareThrough(double cells)
+    {
+        double cell = 360.0 / 512, gap = cells * cell;
+        float Depth(double lat, double lon) =>
+            lon / Deg > 12 && lon / Deg < 12 + 2 * cell && Math.Abs(lat / Deg - cell / 2) > gap / 2 ? 0 : 4000f;
+        double Through(int width)
+        {
+            using var f = Field(Depth, width, 4);
+            f.AddImpact(At(0, 0), 1100e3);
+            // The highest wave of a row of points behind the wall, averaged: one point alone would read its own fringes.
+            var most = new double[9];
+            for (int t = 0; t < 150; t++)
+            {
+                f.Advance(120);
+                for (int p = 0; p < most.Length; p++) most[p] = Math.Max(most[p], Math.Abs(f.HeightAt(At(2 * (p - 4), 20))));
+            }
+            return most.Average();
+        }
+        double coarse = Through(512), fine = Through(2048);
+        output.WriteLine($"gap of {cells} cells: {coarse:F2} m behind it on the coarse grid, {fine:F2} m on the fine one");
+        Assert.InRange(coarse, 0.8 * fine, 1.2 * fine);
+    }
+
+    // A cell with water on half of it stores half as much: the waves still keep their volume and their energy.
+    [Fact]
+    public void ScatteredIsletsKeepVolumeAndDoNotBlowUp()
+    {
+        float Depth(double lat, double lon) => Math.Sin(lat / Deg * 17) * Math.Sin(lon / Deg * 13) > 0.35 ? 0 : 4000f;
+        using var f = Field(Depth, 512);
+        f.SpreadingLoss = false;
+        Assert.True(f.AddImpact(At(0, 0), 300e3));
+        f.Volume(out double moved);
+        double energy = f.Energy(), most = 0;
+        for (int hour = 0; hour < 24; hour++)
+        {
+            f.Advance(3600);
+            most = Math.Max(most, f.Energy());
+        }
+        output.WriteLine($"net {f.Volume(out _):E2} m3 of {moved:E2} moved, energy up to {most / energy:F2} of the start");
+        Assert.True(Math.Abs(f.Volume(out _)) < 1e-4 * moved);
+        Assert.True(most < 1.1 * energy);
+    }
+
     private static string Hash(SeaWaveField f)
     {
         var image = new float[f.Width * f.Height];

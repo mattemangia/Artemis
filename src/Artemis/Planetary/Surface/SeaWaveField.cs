@@ -7,11 +7,11 @@ using System.Numerics;
 namespace Artemis.Planetary.Surface
 {
     /// <summary>
-    /// Height of the sea above its resting level, m, on a grid of its own. Coasts are walls; the speed follows the
-    /// depth; the net volume of the waves is conserved. Same steps give the same bits whatever the threads and the
+    /// Height of the sea above its resting level, m, on a grid of its own. Coasts are walls; land smaller than a cell
+    /// closes part of the faces around it (see SeaWaveField.Porosity.cs); the speed follows the depth; the net volume of the waves is conserved. Same steps give the same bits whatever the threads and the
     /// vector width. Body-fixed frame as <see cref="PlanetSurface"/>.
     /// </summary>
-    public sealed class SeaWaveField : IDisposable
+    public sealed partial class SeaWaveField : IDisposable
     {
         /// <summary>Columns at the equator and rows.</summary>
         public int Width { get; }
@@ -70,7 +70,10 @@ namespace Artemis.Planetary.Surface
         public SeaWaveField(double radius, double gravity, int width, Func<double, double, double, double, float> depth, int threads = 1)
             : this(radius, gravity, width, depth, new RowPool(threads)) => _ownsPool = true;
 
-        internal SeaWaveField(double radius, double gravity, int width, Func<double, double, double, double, float> depth, RowPool pool)
+        // With no porosity given, it is read from the depth function at points finer than the cells; with one given (a
+        // saved wave) the depths are those of the cells themselves, asked in order.
+        internal SeaWaveField(double radius, double gravity, int width, Func<double, double, double, double, float> depth, RowPool pool,
+            Porosity? porosity = null, bool sample = true)
         {
             if (width < 64 || width % 64 != 0) throw new ArgumentOutOfRangeException(nameof(width));
             Radius = radius;
@@ -121,17 +124,27 @@ namespace Artemis.Planetary.Surface
             _qy = new float[faces];
             _gy = new float[faces];
             _fy = new float[faces];
+            _inverse = new float[total];
+            Array.Fill(_inverse, 1f);
             for (int j = 0; j < h; j++)
             {
                 _north[j] = new float[_count[j]];
                 _south[j] = new float[_count[j]];
-                double lat = Math.PI / 2 - (j + 0.5) * dLat, dLon = 2 * Math.PI / _count[j];
-                for (int i = 0; i < _count[j]; i++)
-                {
-                    float d = depth(lat, -Math.PI + (i + 0.5) * dLon, dLat, dLon);
-                    _depth[_start[j] + i] = d > Dry ? d : 0;
-                }
             }
+            if (porosity == null && sample) porosity = Sample(depth, faces);
+            else
+                for (int j = 0; j < h; j++)
+                {
+                    double lat = Math.PI / 2 - (j + 0.5) * dLat, dLon = 2 * Math.PI / _count[j];
+                    for (int i = 0; i < _count[j]; i++)
+                    {
+                        float d = depth(lat, -Math.PI + (i + 0.5) * dLon, dLat, dLon);
+                        _depth[_start[j] + i] = d > Dry ? d : 0;
+                    }
+                }
+            _porosity = porosity;
+            porosity?.Storage.CopyTo(_inverse, 0);
+            for (int k = 0; porosity != null && k < total; k++) _inverse[k] = 1 / _inverse[k];
             double stable = 1e9;
             for (int j = 0; j < h; j++)
             {
@@ -141,7 +154,7 @@ namespace Artemis.Planetary.Surface
                 double deepest = 0;
                 for (int i = 0; i < n; i++)
                 {
-                    Face(_depth[k + i], _depth[k + i + 1], _cellWidth[j], out _gx[k + i], out _fx[k + i]);
+                    Face(_depth[k + i], _depth[k + i + 1], _cellWidth[j], porosity?.East[k + i] ?? 1, out _gx[k + i], out _fx[k + i]);
                     deepest = Math.Max(deepest, _depth[k + i]);
                 }
                 if (deepest > 0)
@@ -149,7 +162,8 @@ namespace Artemis.Planetary.Surface
                 if (j == h - 1) continue;
                 int m = _edge[j], e = _edgeStart[j];
                 for (int i = 0; i < m; i++)
-                    Face(_depth[k + i * n / m], _depth[_start[j + 1] + i * _count[j + 1] / m], _dy, out _gy[e + i], out _fy[e + i]);
+                    Face(_depth[k + i * n / m], _depth[_start[j + 1] + i * _count[j + 1] / m], _dy, porosity?.South[e + i] ?? 1,
+                        out _gy[e + i], out _fy[e + i]);
             }
             StableStep = 0.7 * stable;
             _t0Default = 5 * _dy / Math.Sqrt(gravity * 4000);
@@ -157,13 +171,14 @@ namespace Artemis.Planetary.Surface
             _fluxRow = FluxRow;
             _heightRow = HeightRow;
 
-            void Face(float a, float b, double distance, out float g, out float friction)
+            // A face partly closed lets through that share of the flux, which the narrow water runs faster to carry.
+            void Face(float a, float b, double distance, float open, out float g, out float friction)
             {
                 g = friction = 0;
-                if (a <= 0 || b <= 0) return;
+                if (a <= 0 || b <= 0 || open <= 0) return;
                 double d = 0.5 * (a + b);
-                g = (float)(gravity * d / distance);
-                friction = (float)(gravity * Manning * Manning / (Math.Pow(d, 1.0 / 3) * d * d));
+                g = (float)(gravity * d * open / distance);
+                friction = (float)(gravity * Manning * Manning / (Math.Pow(d, 1.0 / 3) * d * d * open));
             }
         }
 
@@ -172,7 +187,7 @@ namespace Artemis.Planetary.Surface
         {
             Width = o.Width; Height = o.Height; Radius = o.Radius; Gravity = o.Gravity; StableStep = o.StableStep;
             _count = o._count; _start = o._start; _edge = o._edge; _edgeStart = o._edgeStart; _depth = o._depth;
-            _gx = o._gx; _fx = o._fx; _gy = o._gy; _fy = o._fy; _area = o._area; _cellWidth = o._cellWidth;
+            _gx = o._gx; _fx = o._fx; _inverse = o._inverse; _porosity = o._porosity; _gy = o._gy; _fy = o._fy; _area = o._area; _cellWidth = o._cellWidth;
             _faceLength = o._faceLength; _dy = o._dy; _t0Default = o._t0Default; _t0 = o._t0; Age = o.Age; Peak = o.Peak;
             SpreadingLoss = o.SpreadingLoss; Level = o.Level;
             _eta = (float[])o._eta.Clone(); _head = (float[])o._head.Clone(); _qx = (float[])o._qx.Clone(); _qy = (float[])o._qy.Clone();
@@ -194,30 +209,43 @@ namespace Artemis.Planetary.Surface
         // The field as it is, cell by cell (the spare ends of the rows are rebuilt on reading).
         internal void Write(StateWriter w)
         {
-            w.Int(Width);
+            // An odd width says that the porosity follows the depths.
+            w.Int(Width + (_porosity == null ? 0 : 1));
             w.Double(Radius); w.Double(Gravity); w.Double(Age); w.Double(_t0); w.Bool(SpreadingLoss); w.Float(Peak); w.Double(Level);
-            foreach (var field in new[] { _depth, _eta, _head, _qx })
+            WriteCells(w, _depth);
+            if (_porosity is { } p)
             {
-                var cells = new float[Cells];
-                for (int j = 0, at = 0; j < Height; at += _count[j++]) Array.Copy(field, _start[j], cells, at, _count[j]);
-                w.Array(cells, cells.Length);
+                WriteCells(w, p.Storage);
+                WriteCells(w, p.East);
+                w.Array(p.South, p.South.Length);
             }
+            WriteCells(w, _eta);
+            WriteCells(w, _head);
+            WriteCells(w, _qx);
             w.Array(_qy, _qy.Length);
         }
 
         internal static SeaWaveField Read(StateReader r, RowPool pool)
         {
-            int width = r.Int(512, 1024);
+            int width = r.Int(512, 1025);
+            bool porous = (width & 1) != 0;
+            width &= ~1;
             if (width != 512 && width != 1024) throw StateReader.Bad("sea grid");
             double radius = r.Range(1, 1e12), gravity = r.Range(0.001, 1e7), age = r.Range(0, 1e9), t0 = r.Range(1e-3, 1e12);
             bool loss = r.Bool();
             float peak = r.Float();
             double level = r.Range(-1e7, 1e7);
-            int cells = 0;
-            for (int j = 0; j < width / 2; j++) cells += Columns(width, j);
+            int cells = 0, faces = 0, total = 0;
+            for (int j = 0; j < width / 2; j++)
+            {
+                cells += Columns(width, j);
+                total += Columns(width, j) + 2;
+                if (j > 0) faces += Math.Max(Columns(width, j - 1), Columns(width, j));
+            }
             var depth = r.Floats(cells, 0);
+            var porosity = porous ? ReadPorosity(r, width, cells, total, faces) : null;
             int next = 0;
-            var f = new SeaWaveField(radius, gravity, width, (_, _, _, _) => depth[next++], pool) { Age = age, SpreadingLoss = loss, Peak = peak, Level = level };
+            var f = new SeaWaveField(radius, gravity, width, (_, _, _, _) => depth[next++], pool, porosity, false) { Age = age, SpreadingLoss = loss, Peak = peak, Level = level };
             f._t0 = t0;
             foreach (var field in new[] { f._eta, f._head, f._qx })
             {
@@ -288,8 +316,8 @@ namespace Artemis.Planetary.Surface
                 double s = 0, a = 0;
                 for (int k = _start[j], end = k + _count[j]; k < end; k++)
                 {
-                    s += _eta[k];
-                    a += Math.Abs(_eta[k]);
+                    s += _eta[k] / _inverse[k];
+                    a += Math.Abs(_eta[k]) / _inverse[k];
                 }
                 sum += s * _area[j];
                 moved += a * _area[j];
@@ -305,7 +333,7 @@ namespace Artemis.Planetary.Surface
             {
                 for (int i = 0, k = _start[j]; i < _count[j]; i++, k++)
                 {
-                    sum += 0.5 * _area[j] * Gravity * _eta[k] * _eta[k];
+                    sum += 0.5 * _area[j] * Gravity * _eta[k] * _eta[k] / _inverse[k];
                     // Each face carries the water of the strip around it: q² dA / h, with g h = gx × distance.
                     if (_gx[k] > 0) sum += 0.5 * _area[j] * Gravity * _qx[k] * _qx[k] / (_gx[k] * _cellWidth[j]);
                 }
@@ -349,8 +377,8 @@ namespace Artemis.Planetary.Surface
                     if (_depth[_start[j] + i] <= 0) continue;
                     double r = Distance(j, i, out _);
                     if (r > far) continue;
-                    crest += Crest(r) * _area[j];
-                    hollow += Hollow(r) * _area[j];
+                    crest += Crest(r) * _area[j] / _inverse[_start[j] + i];
+                    hollow += Hollow(r) * _area[j] / _inverse[_start[j] + i];
                 }
             if (!(hollow > 0)) return false;
             double share = crest / hollow;
@@ -531,7 +559,7 @@ namespace Artemis.Planetary.Surface
             for (; c + v <= n; c += v)
             {
                 var old = new Vector<float>(_eta, k + c) * vdecay;
-                var x = old - vscale * (vside * (new Vector<float>(_qx, k + c) - new Vector<float>(_qx, k + c - 1))
+                var x = old - vscale * new Vector<float>(_inverse, k + c) * (vside * (new Vector<float>(_qx, k + c) - new Vector<float>(_qx, k + c - 1))
                     + vsouth * new Vector<float>(south, s + c) - vnorth * new Vector<float>(north, t + c));
                 x.CopyTo(_eta, k + c);
                 (x + vdamp * (x - old)).CopyTo(_head, k + c);
@@ -542,7 +570,7 @@ namespace Artemis.Planetary.Surface
             for (; c < n; c++)
             {
                 float old = _eta[k + c] * decay;
-                float x = old - scale * (side * (_qx[k + c] - _qx[k + c - 1]) + southLength * south[s + c] - northLength * north[t + c]);
+                float x = old - scale * _inverse[k + c] * (side * (_qx[k + c] - _qx[k + c - 1]) + southLength * south[s + c] - northLength * north[t + c]);
                 _eta[k + c] = x;
                 _head[k + c] = x + damp * (x - old);
                 peak = Math.Max(peak, Math.Abs(x));
@@ -584,6 +612,8 @@ namespace Artemis.Planetary.Surface
                             : 0;
                 }
             }
+            Smooth(image, wet);
+            if (moving) Smooth(rate, wet);
             for (int j = 0; j < h; j++)
                 for (int i = 0; i < w; i++)
                 {
