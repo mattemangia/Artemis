@@ -159,9 +159,75 @@ namespace Artemis.Matter
                     AddBond(i, j, _h, 1f);
                 }
             }
-            foreach (int i in record.Particles) _nBonds0[i] = _nBonds[i];
+            StiffenSlenderWood(record.Particles, lookup);
+            DivideIntoBlocks(record.Particles, keep, points);
+            foreach (int i in record.Particles) _nBonds0[i] = CloseBonds(i);
             _listDirty = true;
             return body;
+        }
+
+        // Along x, along the diagonals and across the rows; and along the axes of the cube.
+        private static readonly int[] HexFibres = { 3, 0, 0, 0, 3, 0, 3, -3, 0, -2, 4, 0 };
+        private static readonly int[] FccFibres = { 4, 0, 0, 0, 4, 0, 0, 0, 4 };
+
+        // The lattice is hundreds of times softer than wood, and a pole two or three particles thick
+        // would coil up before it broke. Long fibres along its faces stiffen it: a bond three times as
+        // long is nine times as stiff against stretching the body, at no cost in time step. Stiffer, it
+        // needs less strain to carry its loads, so the fibres tear at a smaller strain than the lattice.
+        private void StiffenSlenderWood(List<int> particles, Dictionary<(int i, int j, int k), int> lookup)
+        {
+            bool any = false;
+            foreach (int i in particles) any |= _info[_mx[i]].Splinters;
+            if (!any) return;
+            // How many layers of particles cover each one, up to two; then the most nearby.
+            const int most = 2;
+            var depth = new Dictionary<int, int>(particles.Count);
+            foreach (int i in particles) depth[i] = _nBonds[i] < FullBonds ? 0 : most;
+            void Spread(bool deepest)
+            {
+                var next = new List<(int, int)>();
+                foreach (int i in particles)
+                {
+                    int found = depth[i];
+                    for (int s = 0; s < _nBonds[i]; s++)
+                    {
+                        if (!depth.TryGetValue(_bonds[i * _slots + s].J, out int other)) continue;
+                        found = deepest ? Math.Max(found, other) : Math.Min(found, other + 1);
+                    }
+                    if (found != depth[i]) next.Add((i, found));
+                }
+                foreach (var (i, found) in next) depth[i] = found;
+            }
+            var surface = new HashSet<int>();
+            foreach (int i in particles)
+                if (_nBonds[i] < FullBonds) surface.Add(i);
+            for (int k = 0; k < most; k++) Spread(false);
+            for (int k = 0; k < most; k++) Spread(true);
+            bool Slender(int i) => _info[_mx[i]].Splinters && depth[i] < most;
+
+            int[] fibres = _dim == 2 ? HexFibres : FccFibres;
+            int limit = _dim == 2 ? 2 : 4;
+            var fibre = new Dictionary<int, int>();
+            for (int o = 0; o < fibres.Length; o += 3)
+            {
+                int x = fibres[o], y = fibres[o + 1], z = fibres[o + 2];
+                float rest = _dim == 2 ? o == 9 ? 2f * (float)Math.Sqrt(3) * _h : 3f * _h : 2f * (float)Math.Sqrt(2) * _h;
+                int parts = o == 9 || _dim == 3 ? 2 : 3;
+                foreach (var ((si, sj, sk), i) in lookup)
+                {
+                    if (!Slender(i) || !surface.Contains(i)) continue;
+                    if (!lookup.TryGetValue((si + x, sj + y, sk + z), out int j) || !Slender(j) || !surface.Contains(j) || _mx[i] != _mx[j]) continue;
+                    // Through wood all the way, not across a gap.
+                    bool whole = true;
+                    for (int part = 1; part < parts; part++)
+                        whole &= lookup.TryGetValue((si + x * part / parts, sj + y * part / parts, sk + z * part / parts), out int between) && _mx[between] == _mx[i];
+                    fibre.TryGetValue(i, out int a);
+                    fibre.TryGetValue(j, out int b);
+                    if (!whole || a >= limit || b >= limit || !AddBond(i, j, rest, FibreSnap)) continue;
+                    fibre[i] = a + 1;
+                    fibre[j] = b + 1;
+                }
+            }
         }
 
         /// <summary>

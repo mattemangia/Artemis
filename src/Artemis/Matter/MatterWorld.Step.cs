@@ -218,7 +218,7 @@ namespace Artemis.Matter
                 else if (_info[_mx[i]].Notch < 1f) Crack(i);
             }
             Dirty(i);
-            if (wasInterior && n < FullBonds) _exposed.Add(i);
+            if (wasInterior && (n < FullBonds || _info[_mx[i]].Splinters)) _exposed.Add(i);
         }
 
 #if NET5_0_OR_GREATER

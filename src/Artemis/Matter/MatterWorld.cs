@@ -91,7 +91,7 @@ namespace Artemis.Matter
             _c = settings.SoundSpeedLimit;
             _capacity = settings.Capacity;
             _cellVolume = _dim == 2 ? (float)(Math.Sqrt(3) / 2) * _h * _h * _h : _h * _h * _h / (float)Math.Sqrt(2);
-            _slots = _dim == 2 ? 8 : 14;
+            _slots = _dim == 2 ? 10 : 16;
             _maxContacts = _dim == 2 ? 24 : 40;
             _gasRange = _dim == 2 ? 2.5f : 2f;
 
@@ -205,7 +205,7 @@ namespace Artemis.Matter
                     _vx[i] = n.VX; _vy[i] = n.VY; _vz[i] = n.VZ;
                     _temp[i] = n.T;
                     int initial = _nBonds0[i];
-                    _damage[i] = initial == 0 ? 0 : Math.Max(0f, 1f - _nBonds[i] / (float)initial);
+                    _damage[i] = initial == 0 ? 0 : Math.Max(0f, 1f - CloseBonds(i) / (float)initial);
                 }
             }
             _anyViewDirty = false;

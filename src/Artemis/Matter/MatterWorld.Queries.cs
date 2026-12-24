@@ -132,7 +132,7 @@ namespace Artemis.Matter
                 moment += p * m;
                 momentum += v * m;
                 s.KineticEnergy += 0.5f * m * v.LengthSquared();
-                bonds += _nBonds[i];
+                bonds += CloseBonds(i);
                 initial += _nBonds0[i];
             }
             if (s.Count == 0) return default;
@@ -180,9 +180,9 @@ namespace Artemis.Matter
             return new MatterProbe
             {
                 Position = Position(index), Velocity = Velocity(index), Material = MatterMaterials.ByIndex(_mat[index]),
-                Mass = _mass[index], Temperature = _node[index].T, Bonds = _nBonds[index], Body = _body[index],
+                Mass = _mass[index], Temperature = _node[index].T, Bonds = CloseBonds(index), Body = _body[index],
                 State = (MatterState)_state[index],
-                Damage = initial == 0 ? 0 : Math.Max(0f, 1f - _nBonds[index] / (float)initial),
+                Damage = initial == 0 ? 0 : Math.Max(0f, 1f - CloseBonds(index) / (float)initial),
             };
         }
 
@@ -329,6 +329,9 @@ namespace Artemis.Matter
                 B = Copy(d.B),
                 SeenRest = d.SeenRest,
                 SeenStiffness = d.SeenStiffness,
+                Carried = d.Carried,
+                LocalAxis = d.LocalAxis,
+                SeenAxis = d.SeenAxis,
             };
         }
 

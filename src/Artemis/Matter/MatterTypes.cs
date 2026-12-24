@@ -260,7 +260,10 @@ namespace Artemis.Matter
         public float Angle { get; internal set; }
         /// <summary>Angle at which a torsion spring is relaxed, rad.</summary>
         public float RestAngle { get; set; }
-        /// <summary>Motor axis (z in 2D).</summary>
+        /// <summary>
+        /// Axis of a motor or torsion spring (z in 2D). It turns with body A, if there is one; setting it
+        /// gives the axis for the present pose.
+        /// </summary>
         public System.Numerics.Vector3 Axis { get; set; } = System.Numerics.Vector3.UnitZ;
         /// <summary>Force (N) that breaks a pin or spring, torque (N m) that breaks a motor or torsion spring.</summary>
         public float BreakLoad { get; set; } = float.PositiveInfinity;

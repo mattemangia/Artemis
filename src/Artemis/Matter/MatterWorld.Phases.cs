@@ -115,7 +115,7 @@ namespace Artemis.Matter
             for (int s = 0; s < _nBonds[owner]; s++)
             {
                 if (_bonds[first + s].J != partner) continue;
-                if (_nBonds[owner] == FullBonds) _exposed.Add(owner);
+                if (_nBonds[owner] == FullBonds || _nBonds[owner] > FullBonds && _info[_mx[owner]].Splinters) _exposed.Add(owner);
                 _bonds[first + s] = _bonds[first + --_nBonds[owner]];
                 Dirty(owner);
                 return;
@@ -147,7 +147,7 @@ namespace Artemis.Matter
                     if (!burning && Math.Abs(t - ambient) > 0.01f)
                     {
                         // Newton cooling of exposed particles plus radiation.
-                        float exposed = Math.Max(0f, 1f - _nBonds[i] / (_dim == 2 ? 6f : 12f));
+                        float exposed = Math.Max(0f, 1f - CloseBonds(i) / (_dim == 2 ? 6f : 12f));
                         if (exposed > 0)
                         {
                             float radiation = 5.67e-8f * (float)(Math.Pow(Math.Min(t, 6000f), 4) - Math.Pow(ambient, 4)) * _h * _h * exposed;

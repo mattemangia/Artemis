@@ -25,8 +25,8 @@ namespace Artemis.Matter
     public sealed partial class MatterWorld
     {
         /// <summary>Version of the byte layout of <see cref="WriteState"/>.</summary>
-        public const int StateVersion = 2;
-        private const int PlainStateVersion = 1;
+        public const int StateVersion = 3;
+        private const int PlainStateVersion = 1, FlowStateVersion = 2;
 
         /// <summary>Changes when the solver does in a way that gives a saved state another meaning.</summary>
         public const int SolverVersion = 1;
@@ -41,8 +41,10 @@ namespace Artemis.Matter
             var w = new BinaryWriter(stream, Encoding.UTF8, true);
             int n = _count;
             w.Write(StateMagic);
-            // A world with no flows is written as before, so that older versions still read it.
-            w.Write(_flows.Length > 0 ? StateVersion : PlainStateVersion);
+            // What a world does not use is not written, so that older versions still read it.
+            bool carried = _joints.Exists(j => j.Carried);
+            int version = carried ? StateVersion : _flows.Length > 0 ? FlowStateVersion : PlainStateVersion;
+            w.Write(version);
             w.Write(SolverVersion);
             w.Write(_dim);
             w.Write(_h);
@@ -188,8 +190,9 @@ namespace Artemis.Matter
                 w.Write(data.SeenRest); w.Write(data.SeenStiffness);
                 WritePatch(w, data.A);
                 WritePatch(w, data.B);
+                if (carried) { w.Write(data.Carried); Write(w, data.LocalAxis); Write(w, data.SeenAxis); }
             }
-            if (_flows.Length > 0) WriteFlows(w, _flows, _nextFlow);
+            if (version >= FlowStateVersion) WriteFlows(w, _flows, _nextFlow);
             w.Flush();
         }
 
@@ -237,7 +240,7 @@ namespace Artemis.Matter
         {
             Check(r.ReadUInt32() == StateMagic);
             int version = r.ReadInt32();
-            if (version != StateVersion && version != PlainStateVersion) throw new InvalidDataException("The saved state has another format version.");
+            if (version < PlainStateVersion || version > StateVersion) throw new InvalidDataException("The saved state has another format version.");
             if (r.ReadInt32() != SolverVersion) throw new InvalidDataException("The saved state comes from another version of the solver.");
             if (r.ReadInt32() != _dim || r.ReadSingle() != _h || r.ReadSingle() != _c || r.ReadInt32() != _capacity)
                 throw new InvalidDataException("The saved state does not match the world (dimensions, spacing, stiffness or particle budget).");
@@ -503,12 +506,13 @@ namespace Artemis.Matter
                 var data = new JointData { Joint = j, SeenRest = r.ReadSingle(), SeenStiffness = r.ReadSingle() };
                 data.A = ReadPatch(r, n, bodyCount);
                 data.B = ReadPatch(r, n, bodyCount);
+                if (version >= StateVersion) { data.Carried = r.ReadBoolean(); data.LocalAxis = ReadVector(r); data.SeenAxis = ReadVector(r); }
                 Check(j.BodyA == data.A.Body && j.BodyB == data.B.Body && (data.A.Body >= 0 || data.B.Body >= 0));
                 Check(j.Kind != MatterJointKind.Motor && j.Kind != MatterJointKind.Torsion || data.B.Body >= 0);
                 joints[k] = data;
             }
             s.Joints = joints;
-            if (version >= 2) { s.Flows = ReadFlows(r, out int nextFlow); s.NextFlow = nextFlow; }
+            if (version >= FlowStateVersion) { s.Flows = ReadFlows(r, out int nextFlow); s.NextFlow = nextFlow; }
 
             var next = (Node[])node.Clone();
             // The order of StateArrays.

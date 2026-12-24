@@ -79,6 +79,54 @@ public class MatterStateTests
             b.Joints.Select(j => (j.Id, j.Broken, j.Angle, j.Load, j.PointA, j.PointB)));
     }
 
+    // A frame turned about the vertical by one motor carries a wheel driven by another.
+    private static (MatterWorld World, int Frame, int Wheel) Turntable()
+    {
+        var w = new MatterWorld(new MatterWorldSettings
+        {
+            Dimensions = 3, Spacing = 0.05f, SoundSpeedLimit = 150, Capacity = 5000, Threads = 1, Gravity = Vector3.Zero, SolidBounds = MatterBounds.None,
+            BoundsMin = new Vector3(-5), BoundsMax = new Vector3(5),
+        });
+        int frame = w.AddBody(new BoxShape(0.8f, 0.2f, 0.2f), M("steel_mild"), Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+        int wheel = w.AddBody(new BoxShape(0.3f, 0.3f, 0.1f), M("oak"), new Vector3(0.3f, 0, 0.25f), Quaternion.Identity, Vector3.Zero);
+        w.AddHinge(-1, frame, Vector3.Zero, Vector3.UnitY, 0.08f);
+        w.AddMotor(-1, frame, Vector3.Zero, Vector3.UnitY, 4, 5000);
+        w.AddHinge(frame, wheel, new Vector3(0.3f, 0, 0.18f), Vector3.UnitZ, 0.05f);
+        w.AddMotor(frame, wheel, new Vector3(0.3f, 0, 0.18f), Vector3.UnitZ, 10, 200);
+        return (w, frame, wheel);
+    }
+
+    [Fact]
+    public void AMotorTurnsAboutAnAxisThatItsMountCarries()
+    {
+        var (w, frame, wheel) = Turntable();
+        using var _ = w;
+        MatterJoint drive = w.Joints[^1];
+        Run(w, 0.4f);
+        int[] mine = Enumerable.Range(0, w.Count).Where(i => w.Body[i] == frame).ToArray();
+        // The frame has turned by more than a radian; its long side tells where the axle points.
+        int far = mine.MaxBy(i => w.X[i] * w.X[i] + w.Z[i] * w.Z[i]);
+        Assert.True(drive.Axis.Z < 0.4f && drive.Axis.X > 0.8f, $"axis {drive.Axis}");
+        Assert.True(MathF.Abs(drive.Axis.Y) < 0.1f);
+        // The wheel spins about that axis.
+        Vector3 centre = w.GetBodyStats(wheel).CenterOfMass, v = w.GetBodyStats(wheel).MeanVelocity, spin = Vector3.Zero;
+        for (int i = 0; i < w.Count; i++)
+            if (w.Body[i] == wheel)
+                spin += Vector3.Cross(new Vector3(w.X[i], w.Y[i], w.Z[i]) - centre, new Vector3(w.VX[i], w.VY[i], w.VZ[i]) - v);
+        Assert.True(Vector3.Dot(spin, drive.Axis) > 0.8f * spin.Length(), $"spin {spin}, axis {drive.Axis}");
+
+        // The carried axis is part of the saved state, and a new one can be set at any time.
+        using var b = new MatterWorld(w.Settings);
+        Read(b, Write(w));
+        Run(w, 0.05f);
+        Run(b, 0.05f);
+        AssertSame(w, b);
+        Assert.Equal(Write(w), Write(b));
+        drive.Axis = Vector3.UnitY;
+        w.Advance(1, 1);
+        Assert.Equal(Vector3.UnitY, drive.Axis);
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(3)]

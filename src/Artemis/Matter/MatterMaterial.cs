@@ -55,6 +55,12 @@ namespace Artemis.Matter
         /// rings around that point, the innermost this wide: annealed glass.
         /// </summary>
         public float ShardSize { get; set; }
+
+        /// <summary>
+        /// Mean size in metres of the blocks that stone, concrete and the like break into, 0 for none. The blocks
+        /// are Voronoi cells: cracks run between them more easily than through them. Never smaller than a few spacings.
+        /// </summary>
+        public float BlockSize { get; set; }
         /// <summary>
         /// m. When not zero, the first break of a piece crumbles all of it into dice about
         /// this wide (never less than about two particles): tempered glass.

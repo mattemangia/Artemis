@@ -334,6 +334,33 @@ public class MatterSolverTests
         AssertFinite(w);
     }
 
+    // Long fibres along its faces make a slender wooden member stiffer than the same oak without them.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void SlenderWood_HangsStraighterThanItsLattice(int dim)
+    {
+        float Droop(string material)
+        {
+            using var w = World(dim, 0.05f, 150, gravity: true);
+            foreach (float x in new[] { -0.7f, 0.7f })
+                w.AddBody(new BoxShape(0.2f, 0.2f, 0.3f), M("steel_mild"), new Vector3(x, 1, 0), Quaternion.Identity, Vector3.Zero, anchored: true);
+            int arm = w.AddBody(new BoxShape(1.7f, 0.1f, 0.1f), M(material), new Vector3(0, 1.17f, 0), Quaternion.Identity, Vector3.Zero);
+            int[] Near(float at) => Enumerable.Range(0, w.Count).Where(i => w.Body[i] == arm && MathF.Abs(MathF.Abs(w.X[i]) - at) < 0.06f).ToArray();
+            int[] ends = Near(0.7f), middle = Near(0);
+            float Height(int[] picked) => picked.Average(i => w.Y[i]);
+            float level = Height(middle) - Height(ends);
+            Run(w, 1.5f);
+            Assert.Equal(0, w.GetBodyStats(arm).Damage);
+            // The fibres are not neighbours: they neither count as such nor hide a particle from contacts.
+            Assert.All(Enumerable.Range(0, w.Count), i => Assert.True(w.Probe(i).Bonds <= (dim == 2 ? 8 : 14)));
+            return level + Height(ends) - Height(middle);
+        }
+
+        float bare = Droop("timber_fitted"), wood = Droop("oak");
+        Assert.True(wood > 0 && wood < 0.5f * bare, $"{wood} against {bare}");
+    }
+
     [Fact]
     public void Motor_SpinsAWheel()
     {

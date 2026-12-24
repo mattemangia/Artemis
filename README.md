@@ -1248,6 +1248,8 @@ foreach (var cell in VoronoiFracturer.Fracture(wall, seeds))
 }
 ```
 
+`VoronoiField` is the endless version: seeds on a jittered grid, and `CellOf(point)` names the cell of any point. The particle solver uses it for `MatterMaterial.BlockSize`, so that stone and concrete break into blocks.
+
 Pass `stretch` to `Fracture` and `SpreadSeeds` for splinters: `new Vector3D(0.15, 1, 1)` makes the pieces long on X. Only `+ - * /` and square roots are used, so equal seeds give equal bits on every machine.
 
 ### Erodible Bodies

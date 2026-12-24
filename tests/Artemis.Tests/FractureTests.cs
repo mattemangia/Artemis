@@ -182,4 +182,31 @@ public class FractureTests
             .SelectMany(c => c.Shape.Vertices).Select(v => $"{BitConverter.DoubleToInt64Bits(v.X):x}{BitConverter.DoubleToInt64Bits(v.Y):x}{BitConverter.DoubleToInt64Bits(v.Z):x}"));
         Assert.Equal(Run(), Run());
     }
+
+    /// <summary>The endless field and the exact cutter agree on where the cells are.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_voronoi_field_has_the_cells_the_fracturer_cuts(bool flat)
+    {
+        var field = new VoronoiField(0.5, 7, flat);
+        var seeds = new List<Vector3D>();
+        var names = new List<(int, int, int)>();
+        for (int z = flat ? 0 : -3; z <= (flat ? 0 : 4); z++)
+            for (int y = -3; y <= 4; y++)
+                for (int x = -3; x <= 4; x++)
+                {
+                    seeds.Add(field.Seed(x, y, z));
+                    names.Add((x, y, z));
+                }
+        var box = ConvexPolyhedron.Box(new Vector3D(-0.5, -0.5, flat ? -0.1 : -0.5), new Vector3D(1, 1, flat ? 0.1 : 1));
+        var cells = VoronoiFracturer.Fracture(box, seeds);
+        Assert.True(cells.Count > 8);
+        var random = new Random(3);
+        for (int k = 0; k < 300; k++)
+        {
+            var p = new Vector3D(-0.5 + 1.5 * random.NextDouble(), -0.5 + 1.5 * random.NextDouble(), flat ? 0 : -0.5 + 1.5 * random.NextDouble());
+            Assert.True(cells.Single(c => names[c.Seed] == field.CellOf(p)).Shape.Contains(p, 1e-6));
+        }
+    }
 }

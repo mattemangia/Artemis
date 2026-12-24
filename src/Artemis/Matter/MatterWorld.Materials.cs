@@ -16,6 +16,10 @@ namespace Artemis.Matter
         // it takes to crush than to tear.
         private const float WoodSnap = 4.5f, WoodTail = 1.15f, WoodCrush = 8f;
 
+        // Share of that strain that the long fibres of slender members take: they carry the load until
+        // they tear, and then the softer lattice under them goes at once.
+        private const float FibreSnap = 0.3f;
+
         private struct MaterialInfo
         {
             public float Mass, HeatCapacity;      // kg, J/K per particle
@@ -23,12 +27,12 @@ namespace Artemis.Matter
             public float Yield, Ultimate, Tensile, Ductility, CompressionFactor, Variation;
             public float Softening;               // failure strain / strength strain of brittle bonds
             public float Notch;                   // bond strength kept by a particle that has cracked
-            public float Shard, Dice;             // sizes of the fracture pattern, 0 = none
+            public float Shard, Dice, Block;      // sizes of the fracture pattern, 0 = none
             public float Friction, Restitution, CohesionForce, Damping, Diffusivity, Viscosity;
             public float Melting, Ignition, Trigger, DetonationVelocity, Energy; // Energy: J per particle
             public float Rate, SofteningExponent, SpawnTemperature, TensileStress;
             public float Combustion, BurnTime, BurnTemperature, AshFraction;
-            public bool Bonded, Liquid, Explosive, Brittle, Metal, Tissue, Supple;
+            public bool Bonded, Liquid, Explosive, Brittle, Metal, Tissue, Supple, Splinters;
         }
 
         private struct Pair
@@ -107,8 +111,10 @@ namespace Artemis.Matter
                     d.Softening = WoodTail;
                     d.CompressionFactor *= WoodCrush;
                 }
+                d.Splinters = m.Splinters;
                 d.Notch = 1f - Math.Max(0f, Math.Min(0.9f, m.NotchSensitivity));
                 d.Shard = Math.Max(0f, m.ShardSize);
+                d.Block = Math.Max(0f, m.BlockSize);
                 d.Dice = Math.Max(0f, m.DiceSize);
                 d.Variation = Math.Max(0f, Math.Min(0.9f, m.StrengthVariation));
                 d.Friction = Math.Max(0f, m.Friction);

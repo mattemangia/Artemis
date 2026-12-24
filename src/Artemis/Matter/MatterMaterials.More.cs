@@ -90,6 +90,14 @@ namespace Artemis.Matter
             Solid("balsa", "Balsa", "Balsa", MatterCategory.Wood, 160, 3, 12, 14, 0.01f, 1.2f, 0xFFEBD3A4, cp: 2900, cond: 0.055f);
             Solid("bamboo", "Bamboo", "Bambù", MatterCategory.Wood, 700, 18, 140, 160, 0.02f, 0.6f, 0xFFBFB45A, cp: 1600, cond: 0.17f);
             Solid("walnut", "Walnut", "Noce", MatterCategory.Wood, 650, 12, 55, 80, 0.018f, 1.4f, 0xFF5B3A26, cp: 2000, cond: 0.15f);
+            // The blocks they break into (see BlockSize).
+            foreach (var (id, size) in new[]
+                     {
+                         ("granite", 0.25f), ("basalt", 0.25f), ("sandstone", 0.2f), ("limestone", 0.22f), ("marble", 0.22f), ("ice", 0.2f),
+                         ("concrete", 0.22f), ("concrete_reinforced", 0.25f), ("uhpc", 0.3f), ("aerated_concrete", 0.18f), ("cinder_block", 0.12f),
+                         ("brick", 0.08f), ("adobe", 0.1f), ("clay_fired", 0.08f), ("porcelain", 0.05f), ("asphalt", 0.15f), ("coal", 0.12f), ("salt", 0.12f),
+                     })
+                ById(id).BlockSize = size;
             foreach (string id in new[] { "plywood", "balsa", "bamboo", "walnut" })
             {
                 ById(id).Splinters = true;

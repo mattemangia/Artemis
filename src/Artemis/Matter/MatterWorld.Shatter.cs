@@ -9,6 +9,34 @@ namespace Artemis.Matter
     // Cutting only removes bonds: momentum is untouched and the energy stored in them is lost.
     public sealed partial class MatterWorld
     {
+        // How much stronger a block is than the joints around it, which have the strength of the material.
+        private const float BlockInside = 1.7f;
+
+        // Stone and concrete come apart in blocks with flat faces, not grain by grain. The blocks are
+        // there from the start as Voronoi cells, and a crack finds its way along their joints.
+        private void DivideIntoBlocks(List<int> particles, int[] keep, List<System.Numerics.Vector3> points)
+        {
+            if (particles.Count == 0) return;
+            Dictionary<int, (int, int, int)>? cells = null;
+            Destruction.VoronoiField? field = null;
+            float size = 0;
+            for (int n = 0; n < keep.Length; n++)
+            {
+                int i = keep[n];
+                if (i < 0 || !(_info[_mx[i]].Block > 0)) continue;
+                float wanted = Math.Max(_info[_mx[i]].Block, 3.2f * _h);
+                if (field == null || wanted != size) field = new Destruction.VoronoiField(size = wanted, _uid[particles[0]], _dim == 2);
+                (cells ??= new Dictionary<int, (int, int, int)>())[i] = field.CellOf(new Core.Vector3D(points[n].X, points[n].Y, points[n].Z));
+            }
+            if (cells == null) return;
+            foreach (var (i, cell) in cells)
+                for (int s = 0; s < _nBonds[i]; s++)
+                {
+                    ref Bond bond = ref _bonds[i * _slots + s];
+                    if (_mx[bond.J] == _mx[i] && cells.TryGetValue(bond.J, out var other) && cell == other) bond.Strength *= BlockInside;
+                }
+        }
+
         private readonly List<int> _shatter = new List<int>();
         private readonly List<int> _piece = new List<int>();
 

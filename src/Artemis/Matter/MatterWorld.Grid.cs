@@ -125,8 +125,19 @@ namespace Artemis.Matter
         // touch it without first breaking a bond, so it needs no contact list.
         private int FullBonds => _dim == 2 ? 6 : 12;
 
+        // Bonds to the lattice neighbours: the long fibres of slender wood cover nothing.
+        private int CloseBonds(int i)
+        {
+            int n = _nBonds[i];
+            if (!_info[_mx[i]].Splinters) return n;
+            int close = 0, first = i * _slots;
+            for (int s = 0; s < n; s++)
+                if (_bonds[first + s].Rest < 2f * _h) close++;
+            return close;
+        }
+
         // Gas reaches two layers deep, so while there is any, everyone keeps a list.
-        private bool Interior(int i) => _nBonds[i] >= FullBonds && _gasCount == 0 && !(_anySupple && InSoftTissue(i));
+        private bool Interior(int i) => CloseBonds(i) >= FullBonds && _gasCount == 0 && !(_anySupple && InSoftTissue(i));
 
         // Jelly shears and squashes so far that its neighbours' neighbours meet, or two bones inside it
         // do, with every bond still whole. Without contacts they would pass into each other and fly

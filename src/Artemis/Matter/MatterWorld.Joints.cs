@@ -31,6 +31,10 @@ namespace Artemis.Matter
             public MatterJoint Joint = null!;
             public Patch A = null!, B = null!;
             public float SeenRest, SeenStiffness;
+            // The axis of a motor or torsion spring as body A carries it, and the last one written to
+            // the joint: another value there is a new setting.
+            public bool Carried;
+            public Vector3 LocalAxis, SeenAxis;
         }
 
         private readonly List<JointData> _joints = new List<JointData>();
@@ -449,8 +453,8 @@ namespace Artemis.Matter
         private void Drive(JointData data, float dt)
         {
             MatterJoint joint = data.Joint;
-            Vector3 axis = joint.Axis;
             Frame pivot = data.A.Body < 0 ? Solve(data.B) : Solve(data.A);
+            Vector3 axis = CarriedAxis(data);
             bool couple = joint.AboutCentres && joint.Kind == MatterJointKind.Torsion;
             Vector3 pivotB = couple ? Centre(data.B.Body, pivot.Point) : pivot.Point;
             Spin(data.B.Body, pivotB, axis, out float inertiaB, out float speedB);
@@ -482,6 +486,21 @@ namespace Artemis.Matter
             if (joint.Load > joint.BreakLoad) { joint.Broken = true; return; }
             Twist(data.B.Body, pivotB, axis, torque * dt / inertiaB);
             if (inertiaA > 0) Twist(data.A.Body, pivotA, axis, -torque * dt / inertiaA);
+        }
+
+        // The axis turns with body A, as the axle of a wheel does with its car.
+        private Vector3 CarriedAxis(JointData data)
+        {
+            MatterJoint joint = data.Joint;
+            if (_dim == 2 || data.A.Body < 0) return joint.Axis;
+            if (!data.Carried || joint.Axis != data.SeenAxis)
+            {
+                data.LocalAxis = Vector3.Transform(joint.Axis, System.Numerics.Quaternion.Conjugate(data.A.Rotation));
+                data.Carried = true;
+                data.SeenAxis = joint.Axis;
+                return joint.Axis;
+            }
+            return joint.Axis = data.SeenAxis = Vector3.Normalize(Vector3.Transform(data.LocalAxis, data.A.Rotation));
         }
 
         // Centre of mass of the awake particles of a body.
