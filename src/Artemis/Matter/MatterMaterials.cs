@@ -192,7 +192,7 @@ namespace Artemis.Matter
             Explosive("c4", "C4 (RDX)", "C4 (RDX)", 1600, 1, 1, 8000, 5.4f, 1500, 900, 0xFFE4DFC8);
             Explosive("petn", "PETN", "PETN", 1770, 9, 3, 8300, 5.8f, 500, 480, 0xFFF0EDE4);
             Explosive("anfo", "ANFO", "ANFO", 850, 0.3f, 0.1f, 4200, 3.7f, 1200, 700, 0xFFDCA8A0, true);
-            Explosive("gunpowder", "Gunpowder", "Polvere da sparo", 1000, 0.3f, 0.05f, 600, 2.8f, 250, 570, 0xFF35312E, true);
+            Explosive("gunpowder", "Gunpowder", "Polvere da sparo", 1000, 0.3f, 0.5f, 600, 2.8f, 250, 570, 0xFF35312E, true);
 
             var lava = ById("lava");
             lava.Viscosity = 100f; lava.SpawnTemperature = 1450;
