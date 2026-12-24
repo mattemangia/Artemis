@@ -6,13 +6,24 @@ namespace Artemis.Planetary
 {
     public sealed partial class PlanetarySystem
     {
-        /// <summary>Scale height assumed for every atmosphere, m.</summary>
+        /// <summary>Scale height of the Earth's air, m; also assumed for worlds whose air is not known.</summary>
         public const double AirScaleHeight = 8000;
+
+        /// <summary>Scale height of a body's atmosphere, m: kT/(μg) for the known ones and for the giants.</summary>
+        public static double ScaleHeight(CelestialBody b)
+        {
+            // Molar mass of the gas, kg/mol: carbon dioxide, nitrogen, hydrogen with helium.
+            double molar = b.Kind == BodyKind.GasGiant || b.Kind == BodyKind.IceGiant ? 0.0023
+                : b.Name == "Venus" || b.Name == "Mars" ? 0.044 : b.Name == "Titan" ? 0.028 : 0;
+            if (molar == 0 || !(b.SurfaceTemperature > 0) || !(b.SurfaceGravity > 0)) return AirScaleHeight;
+            return Math.Clamp(8.314 * b.SurfaceTemperature / (molar * b.SurfaceGravity), 1000, 200000);
+        }
 
         /// <summary>Height (m) at which the body breaks up and bursts in the air, or null when it reaches the ground.</summary>
         public static double? AirburstAltitude(CelestialBody target, CelestialBody impactor, double speed, double angle)
         {
-            const double drag = 2, spread = 7, h = AirScaleHeight;
+            const double drag = 2, spread = 7;
+            double h = ScaleHeight(target);
             double ground = target.AtmosphereMass / (4 * Math.PI * target.Radius * target.Radius * h);
             double density = impactor.Density, length = 2 * impactor.Radius;
             if (!(ground > 1e-3) || !(density > 0) || !(length > 0) || !(speed > 0)) return null;

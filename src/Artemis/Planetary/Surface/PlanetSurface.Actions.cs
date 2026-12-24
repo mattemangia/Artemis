@@ -128,7 +128,7 @@ namespace Artemis.Planetary.Surface
                     {
                         _fire[k] = 0;
                         if (meltWeight > 0)
-                            _lava[k] += Math.Min(2e4, meltVolume * bowl / meltWeight);
+                            Melt(k, Math.Min(2e4, meltVolume * bowl / meltWeight));
                     }
                 }
             }
@@ -136,9 +136,22 @@ namespace Artemis.Planetary.Surface
             if (meltWeight <= 0)
             {
                 _elevation[centreCell] -= (float)(depth * Math.Min(1, Math.PI * craterRadius * craterRadius / _rowArea[centreCell / Width]));
-                _lava[centreCell] += meltVolume / _rowArea[centreCell / Width];
+                Melt(centreCell, meltVolume / _rowArea[centreCell / Width]);
             }
             if (throwWater) ThrowWater(centre, drawn, angular);
+        }
+
+        // Rock melts to lava; under a thick crust of ice (Europa, Pluto) it is the ice that turns into a pool of water.
+        private void Melt(int k, double depth)
+        {
+            if (_ice[k] < 100)
+            {
+                _lava[k] += depth;
+                return;
+            }
+            double melted = Math.Min(_ice[k], depth);
+            _ice[k] -= melted;
+            _water[k] += melted;
         }
 
         // Moves water out of the cavity into a surrounding ring, conserving volume.

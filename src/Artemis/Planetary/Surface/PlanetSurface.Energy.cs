@@ -287,7 +287,7 @@ namespace Artemis.Planetary.Surface
                 double bio = _biomass[k];
                 if (bio > 0) albedo += (0.13 - albedo) * Math.Min(1, bio / 4);
                 if (water > 0) albedo += (0.06 - albedo) * Math.Min(1, water);
-                if (ice > 0) albedo += (0.62 - albedo) * Math.Min(1, ice / 0.5);
+                if (ice > _native[k]) albedo += (0.62 - albedo) * Math.Min(1, (ice - _native[k]) / 0.5);
                 if (_lava[k] > 0) albedo += (0.08 - albedo) * Math.Min(1, _lava[k] * 10);
                 albedo += (0.48 - albedo) * cloud * (albedo < 0.48 ? 0.58 : 0.1);
                 albedo += (1 - albedo) * _rayleigh;
@@ -478,7 +478,8 @@ namespace Artemis.Planetary.Surface
                     double limit = Math.Min(4000, 2.2 * (freezing - t) / Math.Max(0.03, _internalFlux));
                     double energy = response * (freezing - t);
                     double latent = PlanetPhysics.LatentFusion * PlanetPhysics.WaterDensity;
-                    double freeze = Math.Max(0, Math.Min(Math.Min(water, limit - ice), energy / latent));
+                    // The crust a world was made with does not count: a pool on it freezes like any sea.
+                    double freeze = Math.Max(0, Math.Min(Math.Min(water, limit + _native[k] - ice), energy / latent));
                     _ice[k] = ice + freeze;
                     _water[k] = water - freeze;
                     t = freezing - (energy - freeze * latent) / response;
@@ -508,13 +509,14 @@ namespace Artemis.Planetary.Surface
         {
             _gravity = Finite(Environment.Gravity, 0.01, 1e6);
             if (recomputeSeaLevel) _seaLevel = SeaLevel(4);
+            double fresh = 0;
             double mean = 0, ice = 0, ocean = 0, molten = 0, cloud = 0, min = double.MaxValue, max = 0;
             double absorbed = 0, emitted = 0, tau = 0, incident = 0, reflected = 0, total = 0;
             for (int j = 0; j < Height; j++)
             {
                 double a = _rowArea[j] / SurfaceArea;
                 double tSum = 0;
-                int nIce = 0, nOcean = 0, nMolten = 0;
+                int nIce = 0, nFresh = 0, nOcean = 0, nMolten = 0;
                 double c = 0;
                 for (int i = 0, k = j * Width; i < Width; i++, k++)
                 {
@@ -522,6 +524,7 @@ namespace Artemis.Planetary.Surface
                     tSum += t;
                     if (t < min) min = t;
                     if (t > max) max = t;
+                    if (FreshIce(k) > 0.1) nFresh++;
                     if (_ice[k] > 0.1) nIce++;
                     else if (_water[k] > 1) nOcean++;
                     if (_lava[k] > 0.01 || t > 1300) nMolten++;
@@ -529,6 +532,7 @@ namespace Artemis.Planetary.Surface
                 }
                 mean += a * tSum / Width;
                 ice += a * nIce / Width;
+                fresh += a * nFresh / Width;
                 ocean += a * nOcean / Width;
                 molten += a * nMolten / Width;
                 cloud += a * c / Width;
@@ -543,6 +547,7 @@ namespace Artemis.Planetary.Surface
             _globals.MinTemperature = min;
             _globals.MaxTemperature = max;
             _globals.IceFraction = ice / total;
+            _freshIce = fresh / total;
             _globals.OceanFraction = ocean / total;
             _globals.MoltenFraction = molten / total;
             _globals.CloudCover = cloud / total;
@@ -562,11 +567,13 @@ namespace Artemis.Planetary.Surface
             var g = _globals;
             if (g.MoltenFraction > 0.3 || g.MeanTemperature > 1300) return PlanetClass.Molten;
             if (g.MeanTemperature > 400 && g.SurfacePressure > 1e4) return PlanetClass.Greenhouse;
-            if (g.IceFraction > 0.7) return PlanetClass.Snowball;
+            // A snowball is a world that froze over; one that has always been ice is just frozen.
+            if (g.IceFraction > 0.7) return _freshIce > 0.5 ? PlanetClass.Snowball : PlanetClass.Frozen;
             if (g.OceanFraction > 0.92) return PlanetClass.OceanWorld;
             if (g.OceanFraction > 0.1 && g.MeanTemperature > 250) return PlanetClass.Temperate;
             if (g.SurfacePressure < 10) return PlanetClass.Barren;
-            return g.MeanTemperature < 220 ? PlanetClass.Frozen : PlanetClass.Desert;
+            // Cold dry ground with little ice on it (Mars) is a desert.
+            return g.MeanTemperature < 220 && g.IceFraction > 0.15 ? PlanetClass.Frozen : PlanetClass.Desert;
         }
     }
 }
