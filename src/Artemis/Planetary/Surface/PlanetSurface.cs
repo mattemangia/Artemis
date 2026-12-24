@@ -327,7 +327,7 @@ namespace Artemis.Planetary.Surface
             internal float[] Elevation = null!, Initial = null!, Theta = null!, Biomass = null!, Fire = null!, Cloud = null!, Steam = null!;
             internal double[] Water = null!, Ice = null!, Lava = null!, Gas = null!, Condensed = null!, Escaped = null!, Scalars = null!;
             internal float[] FluxX = null!, FluxY = null!;
-            internal SeaWaveField? Sea; // kept in memory only
+            internal SeaWaveField? Sea; // written apart, see WriteSeaWaves
             internal int Seed;
             internal double VolcanicDrift;
             internal SurfaceCrater[] Craters = null!;

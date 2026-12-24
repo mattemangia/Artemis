@@ -19,7 +19,7 @@ namespace Artemis.Planetary.Surface
 
         /// <summary>
         /// Simulates the waves of impacts into the sea on a fine grid of their own (<see cref="SeaWaves"/>) instead of
-        /// the climate grid. The field is not part of written snapshots: a loaded surface has a calm sea.
+        /// the climate grid.
         /// </summary>
         public bool FineSeaWaves { get; set; }
 
@@ -31,6 +31,22 @@ namespace Artemis.Planetary.Surface
 
         /// <summary>The running fine waves, or null.</summary>
         public SeaWaveField? SeaWaves => _sea;
+
+        /// <summary>
+        /// Writes the running sea waves of a snapshot, if it has any. Apart from <see cref="WriteSnapshot"/>, so that
+        /// states written without them still read.
+        /// </summary>
+        public static void WriteSeaWaves(StateWriter w, Snapshot s)
+        {
+            w.Bool(s.Sea != null);
+            s.Sea?.Write(w);
+        }
+
+        /// <summary>Adds to a snapshot the sea waves written by <see cref="WriteSeaWaves"/>.</summary>
+        public static void ReadSeaWaves(StateReader r, Snapshot s)
+        {
+            if (r.Bool()) s.Sea = SeaWaveField.Read(r, new RowPool(1));
+        }
 
         private int SeaColumns => Radius >= 2.5e6 ? 1024 : 512;
 
@@ -71,7 +87,7 @@ namespace Artemis.Planetary.Surface
                     bed += sum / ((x1 - x0) * (y1 - y0));
                 }
                 return (float)(level - bed);
-            }, _pool);
+            }, _pool) { Level = level };
         }
 
         // Bilinear value of a grid field.
@@ -88,14 +104,16 @@ namespace Artemis.Planetary.Surface
         private void FindShores()
         {
             _coast = new float[_n];
-            float level = (float)_seaLevel;
+            // Not the ground and the sea as they are now: a restored surface must find the same shores.
+            float level = (float)_sea!.Level;
+            var ground = _initialElevation;
             var shore = new bool[_n];
             for (int k = 0; k < _n; k++)
             {
-                if (_elevation[k] > level) continue;
+                if (ground[k] > level) continue;
                 int j = k / Width, i = k - j * Width;
-                shore[k] = _elevation[j * Width + (i + 1) % Width] > level || _elevation[j * Width + (i + Width - 1) % Width] > level
-                    || (j > 0 && _elevation[k - Width] > level) || (j < Height - 1 && _elevation[k + Width] > level);
+                shore[k] = ground[j * Width + (i + 1) % Width] > level || ground[j * Width + (i + Width - 1) % Width] > level
+                    || (j > 0 && ground[k - Width] > level) || (j < Height - 1 && ground[k + Width] > level);
             }
             var within = new Dictionary<int, List<int>>();
             _sea!.WetCells((cell, lat, lon) =>
@@ -104,7 +122,7 @@ namespace Artemis.Planetary.Surface
                 int i = (int)((lon + Math.PI) / (2 * Math.PI) * Width) % Width;
                 int k = j * Width + i;
                 if (shore[k]) Add(k, cell);
-                if (_elevation[k] <= level) return;
+                if (ground[k] <= level) return;
                 // Fine sea within a land cell: it is the shore of the sea cells beside it.
                 Add(j * Width + (i + 1) % Width, cell);
                 Add(j * Width + (i + Width - 1) % Width, cell);

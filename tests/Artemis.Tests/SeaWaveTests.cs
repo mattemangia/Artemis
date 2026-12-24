@@ -336,6 +336,60 @@ public class SeaWaveTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void TwoImpactsShareOneSea()
+    {
+        using var one = Ocean(true);
+        using var two = Ocean(true);
+        double before = Water(two);
+        one.ApplyImpact(At(0, 0), Energy(5000), 5000, 2800, gradual: true);
+        two.ApplyImpact(At(0, 0), Energy(5000), 5000, 2800, gradual: true);
+        var sea = two.SeaWaves;
+        one.Step(1800);
+        two.Step(1800);
+        two.ApplyImpact(At(0, 90), Energy(5000), 5000, 2800, gradual: true);
+        Assert.Same(sea, two.SeaWaves);
+        one.Step(900);
+        two.Step(900);
+        // Its crest has had 900 s to get some 370 km from the second point.
+        static float Highest(SeaWaveField f) => Enumerable.Range(0, 40).Max(i => Math.Abs(f.HeightAt(At(0, 91 + 0.1 * i))));
+        output.WriteLine($"round the second impact {Highest(two.SeaWaves!):F0} m, without it {Highest(one.SeaWaves!):F0} m");
+        Assert.True(Highest(two.SeaWaves!) > 100);
+        Assert.True(Highest(one.SeaWaves!) < 1);
+        Assert.Equal(before, Water(two), before * 1e-6);
+    }
+
+    [Fact]
+    public void ADryWorldWithOneSmallSeaKeepsItsWaveInIt()
+    {
+        // Dry ground but for a basin 2 km deep, some 1500 km across.
+        static void Basin(float[] bed)
+        {
+            for (int j = 0; j < 96; j++)
+                for (int i = 0; i < 192; i++)
+                {
+                    var d = PlanetSurface.DirectionFromLatLon(Math.PI / 2 - (j + 0.5) * Math.PI / 96, -Math.PI + (i + 0.5) * Math.PI / 96);
+                    bed[j * 192 + i] = Vector3.Dot(d, At(20, 40)) > Math.Cos(7 * Deg) ? -2000 : 1000;
+                }
+        }
+        using var s = Ocean(true, Basin);
+        double before = Water(s);
+        s.ApplyImpact(At(-30, -100), Energy(3000), 3000, 2800, gradual: true);
+        Assert.Null(s.SeaWaves); // dry ground
+        s.ApplyImpact(At(20, 40), Energy(3000), 3000, 2800, gradual: true);
+        Assert.NotNull(s.SeaWaves);
+        for (int i = 0; i < 24; i++) s.Step(600);
+        var sea = s.SeaWaves;
+        if (sea != null)
+        {
+            Assert.Equal(0, sea.HeightAt(At(20, 60)));
+            sea.Volume(out double moved);
+            Assert.True(Math.Abs(sea.Volume(out _)) < 1e-3 * moved);
+        }
+        Assert.Equal(before, Water(s), before * 1e-6);
+        Assert.True(PlanetSurfaceTestWorlds.AllFinite(s));
+    }
+
+    [Fact]
     public void TheCalmSeaIsGivenBack()
     {
         using var s = Ocean(true);
@@ -345,7 +399,7 @@ public class SeaWaveTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void SnapshotsKeepTheWaveInMemoryAndLoadCalmFromAFile()
+    public void SnapshotsAndFilesKeepTheWave()
     {
         using var s = Ocean(true);
         s.ApplyImpact(At(0, 0), Energy(5000), 5000, 2800, gradual: true);
@@ -361,7 +415,15 @@ public class SeaWaveTests(ITestOutputHelper output)
         PlanetSurface.WriteSnapshot(new StateWriter(file), kept);
         using var loaded = new PlanetSurface(R, null, 192, 96, 2) { FineSeaWaves = true };
         loaded.Restore(PlanetSurface.ReadSnapshot(new StateReader(file.ToArray()), 192 * 96));
-        Assert.Null(loaded.SeaWaves);
+        Assert.Null(loaded.SeaWaves); // a state written without its sea loads calm
+        var sea = new MemoryStream();
+        PlanetSurface.WriteSeaWaves(new StateWriter(sea), kept);
+        var read = PlanetSurface.ReadSnapshot(new StateReader(file.ToArray()), 192 * 96);
+        PlanetSurface.ReadSeaWaves(new StateReader(sea.ToArray()), read);
+        using var whole = new PlanetSurface(R, null, 192, 96, 2) { FineSeaWaves = true };
+        whole.Restore(read);
+        whole.Step(3600);
+        Assert.Equal(then, whole.SeaWaves!.HeightAt(At(0, 12)));
         double before = Water(loaded);
         for (int i = 0; i < 10; i++) loaded.Step(1800);
         Assert.Equal(before, Water(loaded), before * 1e-6);

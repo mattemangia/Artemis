@@ -21,6 +21,8 @@ namespace Artemis.Planetary.Surface
         public double Radius { get; }
         /// <summary>Surface gravity, m/s².</summary>
         public double Gravity { get; }
+        // Sea level it was made for: with the first relief, it says where its shores are, now and after loading.
+        internal double Level;
         /// <summary>Time since the newest impact, s.</summary>
         public double Age { get; private set; }
         /// <summary>
@@ -37,10 +39,15 @@ namespace Artemis.Planetary.Surface
 
         private const float Dry = 10f;
         private const double Manning = 0.025;
+        // Damps what the grid can barely hold (the rate grows as the square of the frequency): a wave of four cells
+        // fades in about two hours, the long rim wave hardly at all. Seconds.
+        private const double Damping = 4;
 
         // Row j holds _count[j] cells from _start[j]; one spare element before and after closes the circle.
         private readonly int[] _count, _start, _edge, _edgeStart;
         private readonly float[] _depth, _eta, _qx, _gx, _fx;
+        // The heights the fluxes feel: with a little of their last change, which damps the shortest waves.
+        private readonly float[] _head;
         // Faces between row j and j+1, as many as the finer of the two rows: flux southwards.
         private readonly float[] _qy, _gy, _fy;
         private readonly float[][] _north, _south;
@@ -83,8 +90,7 @@ namespace Artemis.Planetary.Surface
             for (int j = 0; j < h; j++)
             {
                 double lat = Math.PI / 2 - (j + 0.5) * dLat;
-                int n = width;
-                while (n > 4 && Math.Cos(lat) * width / n < 0.7) n /= 2;
+                int n = Columns(width, j);
                 _count[j] = n;
                 _start[j] = total + 1;
                 total += n + 2;
@@ -94,6 +100,7 @@ namespace Artemis.Planetary.Surface
             }
             _depth = new float[total];
             _eta = new float[total];
+            _head = new float[total];
             _qx = new float[total];
             _gx = new float[total];
             _fx = new float[total];
@@ -145,7 +152,7 @@ namespace Artemis.Planetary.Surface
                     Face(_depth[k + i * n / m], _depth[_start[j + 1] + i * _count[j + 1] / m], _dy, out _gy[e + i], out _fy[e + i]);
             }
             StableStep = 0.7 * stable;
-            _t0Default = 4 * _dy / Math.Sqrt(gravity * 4000);
+            _t0Default = 5 * _dy / Math.Sqrt(gravity * 4000);
             _t0 = _t0Default;
             _fluxRow = FluxRow;
             _heightRow = HeightRow;
@@ -167,8 +174,8 @@ namespace Artemis.Planetary.Surface
             _count = o._count; _start = o._start; _edge = o._edge; _edgeStart = o._edgeStart; _depth = o._depth;
             _gx = o._gx; _fx = o._fx; _gy = o._gy; _fy = o._fy; _area = o._area; _cellWidth = o._cellWidth;
             _faceLength = o._faceLength; _dy = o._dy; _t0Default = o._t0Default; _t0 = o._t0; Age = o.Age; Peak = o.Peak;
-            SpreadingLoss = o.SpreadingLoss;
-            _eta = (float[])o._eta.Clone(); _qx = (float[])o._qx.Clone(); _qy = (float[])o._qy.Clone();
+            SpreadingLoss = o.SpreadingLoss; Level = o.Level;
+            _eta = (float[])o._eta.Clone(); _head = (float[])o._head.Clone(); _qx = (float[])o._qx.Clone(); _qy = (float[])o._qy.Clone();
             _peak = new float[Height];
             _north = new float[Height][];
             _south = new float[Height][];
@@ -183,6 +190,53 @@ namespace Artemis.Planetary.Surface
         }
 
         internal SeaWaveField Clone(RowPool pool) => new SeaWaveField(this, pool);
+
+        // The field as it is, cell by cell (the spare ends of the rows are rebuilt on reading).
+        internal void Write(StateWriter w)
+        {
+            w.Int(Width);
+            w.Double(Radius); w.Double(Gravity); w.Double(Age); w.Double(_t0); w.Bool(SpreadingLoss); w.Float(Peak); w.Double(Level);
+            foreach (var field in new[] { _depth, _eta, _head, _qx })
+            {
+                var cells = new float[Cells];
+                for (int j = 0, at = 0; j < Height; at += _count[j++]) Array.Copy(field, _start[j], cells, at, _count[j]);
+                w.Array(cells, cells.Length);
+            }
+            w.Array(_qy, _qy.Length);
+        }
+
+        internal static SeaWaveField Read(StateReader r, RowPool pool)
+        {
+            int width = r.Int(512, 1024);
+            if (width != 512 && width != 1024) throw StateReader.Bad("sea grid");
+            double radius = r.Range(1, 1e12), gravity = r.Range(0.001, 1e7), age = r.Range(0, 1e9), t0 = r.Range(1e-3, 1e12);
+            bool loss = r.Bool();
+            float peak = r.Float();
+            double level = r.Range(-1e7, 1e7);
+            int cells = 0;
+            for (int j = 0; j < width / 2; j++) cells += Columns(width, j);
+            var depth = r.Floats(cells, 0);
+            int next = 0;
+            var f = new SeaWaveField(radius, gravity, width, (_, _, _, _) => depth[next++], pool) { Age = age, SpreadingLoss = loss, Peak = peak, Level = level };
+            f._t0 = t0;
+            foreach (var field in new[] { f._eta, f._head, f._qx })
+            {
+                var from = r.Floats(cells);
+                for (int j = 0, at = 0; j < f.Height; at += f._count[j++]) Array.Copy(from, at, field, f._start[j], f._count[j]);
+            }
+            r.Floats(f._qy.Length).CopyTo(f._qy, 0);
+            f.CloseRows();
+            return f;
+        }
+
+        // Cells of row j: halved towards the poles until none is narrower than 0.7 of its height.
+        private static int Columns(int width, int j)
+        {
+            double lat = Math.PI / 2 - (j + 0.5) * Math.PI / (width / 2);
+            int n = width;
+            while (n > 4 && Math.Cos(lat) * width / n < 0.7) n /= 2;
+            return n;
+        }
 
         /// <summary>Stops the threads of its own.</summary>
         public void Dispose()
@@ -272,8 +326,9 @@ namespace Artemis.Planetary.Surface
             centre = Vector3.Normalize(centre);
             double water = DepthAt(centre);
             if (water <= 0 || !(cavityDiameter > 0)) return false;
-            double rim = Math.Min(Radius, Math.Max(cavityDiameter / 2, 4 * _dy));
-            double width = Math.Max(0.3 * rim, 1.6 * _dy);
+            // Wide enough for the grid to carry it without a long tail of ripples of its own making.
+            double rim = Math.Min(Radius, Math.Max(cavityDiameter / 2, 5 * _dy));
+            double width = Math.Max(0.35 * rim, 2.4 * _dy);
             double height = Math.Min(PlanetSurface.RimWaveHeight(cavityDiameter, water, rim), 0.4 * water);
             double far = rim + 3 * width, cosFar = Math.Cos(Math.Min(Math.PI, far / Radius));
 
@@ -311,7 +366,9 @@ namespace Artemis.Planetary.Surface
                     if (_depth[k] > 0)
                     {
                         double r = Distance(j, i, out _);
-                        _eta[k] += (float)Shape(r);
+                        float rise = (float)Shape(r);
+                        _eta[k] += rise;
+                        _head[k] += rise;
                     }
                     if (_gx[k] > 0)
                         _qx[k] += (float)Outwards(Math.PI / 2 - (j + 0.5) * dLat, -Math.PI + (i + 1) * 2 * Math.PI / n, true,
@@ -354,6 +411,8 @@ namespace Artemis.Planetary.Surface
                 int k = _start[j], n = _count[j];
                 _eta[k - 1] = _eta[k + n - 1];
                 _eta[k + n] = _eta[k];
+                _head[k - 1] = _head[k + n - 1];
+                _head[k + n] = _head[k];
                 _qx[k - 1] = _qx[k + n - 1];
                 _qx[k + n] = _qx[k];
             }
@@ -369,7 +428,7 @@ namespace Artemis.Planetary.Surface
             _dt = (float)dt;
             for (int s = 0; s < steps; s++)
             {
-                _decay = SpreadingLoss ? (float)Math.Pow((Age + _t0) / (Age + _t0 + dt), 0.35) : 1f;
+                _decay = SpreadingLoss ? (float)Math.Pow((Age + _t0) / (Age + _t0 + dt), 0.3) : 1f;
                 _pool.For(Height, _fluxRow);
                 _pool.For(Height, _heightRow);
                 Age += dt;
@@ -404,23 +463,23 @@ namespace Artemis.Planetary.Surface
         private void FluxRow(int j)
         {
             int k = _start[j], n = _count[j];
-            Flux(_qx, k, _gx, _fx, k, _eta, k, _eta, k + 1, n, _dt, _decay);
+            Flux(_qx, k, _gx, _fx, k, _head, k, _head, k + 1, n, _dt, _decay);
             _qx[k - 1] = _qx[k + n - 1];
             if (j == Height - 1) return;
             int m = _edge[j], e = _edgeStart[j];
             // Where the two rows differ, the coarser one is spread over the faces of the finer one.
-            float[] above = _eta, below = _eta;
+            float[] above = _head, below = _head;
             int a = k, b = _start[j + 1];
             if (n != m)
             {
                 above = _south[j + 1];
-                for (int i = 0; i < m; i++) above[i] = _eta[k + i * n / m];
+                for (int i = 0; i < m; i++) above[i] = _head[k + i * n / m];
                 a = 0;
             }
             else if (_count[j + 1] != m)
             {
                 below = _north[j];
-                for (int i = 0; i < m; i++) below[i] = _eta[b + i * _count[j + 1] / m];
+                for (int i = 0; i < m; i++) below[i] = _head[b + i * _count[j + 1] / m];
                 b = 0;
             }
             Flux(_qy, e, _gy, _fy, e, above, a, below, b, m, _dt, _decay);
@@ -466,23 +525,30 @@ namespace Artemis.Planetary.Surface
             var vsouth = new Vector<float>(southLength);
             var vnorth = new Vector<float>(northLength);
             var vdecay = new Vector<float>(decay);
+            float damp = (float)(Damping / _dt);
+            var vdamp = new Vector<float>(damp);
             var most = Vector<float>.Zero;
             for (; c + v <= n; c += v)
             {
-                var x = new Vector<float>(_eta, k + c) * vdecay - vscale * (vside * (new Vector<float>(_qx, k + c) - new Vector<float>(_qx, k + c - 1))
+                var old = new Vector<float>(_eta, k + c) * vdecay;
+                var x = old - vscale * (vside * (new Vector<float>(_qx, k + c) - new Vector<float>(_qx, k + c - 1))
                     + vsouth * new Vector<float>(south, s + c) - vnorth * new Vector<float>(north, t + c));
                 x.CopyTo(_eta, k + c);
+                (x + vdamp * (x - old)).CopyTo(_head, k + c);
                 most = Vector.Max(most, Vector.Abs(x));
             }
             float peak = 0;
             for (int i = 0; i < v; i++) peak = Math.Max(peak, most[i]);
             for (; c < n; c++)
             {
-                float x = _eta[k + c] * decay - scale * (side * (_qx[k + c] - _qx[k + c - 1]) + southLength * south[s + c] - northLength * north[t + c]);
+                float old = _eta[k + c] * decay;
+                float x = old - scale * (side * (_qx[k + c] - _qx[k + c - 1]) + southLength * south[s + c] - northLength * north[t + c]);
                 _eta[k + c] = x;
+                _head[k + c] = x + damp * (x - old);
                 peak = Math.Max(peak, Math.Abs(x));
             }
             _eta[k + n] = _eta[k];
+            _head[k + n] = _head[k];
             _peak[j] = peak;
         }
 

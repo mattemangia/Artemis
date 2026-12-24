@@ -54,7 +54,7 @@ namespace Artemis.Planetary.Surface
             _craters.Add(crater);
 
             bool deep = _water[at] > 200;
-            bool fine = FineSeaWaves && ocean && StartSeaWaves(centre, WaterCavityDiameter(radius, density, speed, gravity, sin), gravity);
+            bool fine = FineSeaWaves && _water[at] > 50 && StartSeaWaves(centre, WaterCavityDiameter(radius, density, speed, gravity, sin), gravity);
             var bed = fine ? (float[])_elevation.Clone() : null;
             Excavate(centre, diameter / 2, depth, melt, !deep && !fine);
             if (fine) FineCavity(bed!, energy);
