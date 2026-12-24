@@ -16,6 +16,12 @@ namespace Artemis.Planetary.Surface
         private float[] _subDx = null!;
         private Action<int> _fluxRow = null!, _limitRow = null!, _depthRow = null!;
 
+        /// <summary>Most shallow-water sub-steps in one <see cref="Step"/>. Fewer keep a long step cheap, but its waves then travel slower.</summary>
+        public int MaxWaveSteps { get; set; } = 48;
+
+        /// <summary>Sub-steps taken by the last run of the shallow-water solver.</summary>
+        public int LastWaveSteps { get; private set; }
+
         /// <summary>True while the shallow-water solver is running (tsunami or poured water).</summary>
         public bool WavesActive => _waveTime > 0;
 
@@ -283,7 +289,8 @@ namespace Artemis.Planetary.Surface
             for (int j = 0; j < Height; j++) _subDx[j] = (float)Math.Max(dxEq * _cosLat[j], minDx);
             double stable = 0.6 * Math.Min(dy, minDx) / Math.Sqrt(_gravity * deepest) / 1.415;
             // Enough for the true wave speed up to about an hour of simulated time per call.
-            int steps = (int)Math.Max(1, Math.Min(48, Math.Ceiling(dt / stable)));
+            int steps = (int)Math.Max(1, Math.Min(Math.Clamp(MaxWaveSteps, 1, 48), Math.Ceiling(dt / stable)));
+            LastWaveSteps = steps;
             _subDy = (float)dy;
             _subDt = (float)Math.Min(stable, dt / steps);
             for (int s = 0; s < steps; s++)
