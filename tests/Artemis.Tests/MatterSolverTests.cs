@@ -364,4 +364,34 @@ public class MatterSolverTests
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(allocated < 1024, $"{allocated} bytes");
     }
+
+    /// <summary>
+    /// Jelly squeezed between two bones keeps its particles apart, also where every bond is
+    /// still whole, and does not burst when one breaks.
+    /// </summary>
+    [Fact]
+    public void JellySqueezedBetweenBonesDoesNotPassIntoItself()
+    {
+        const float h = 0.02f, speed = 3, dt = 0.0005f;
+        using var w = World(2, h, 300, ground: false);
+        w.AddBody(new BoxShape(0.4f, 0.4f, 0.1f), p => MathF.Abs(p.X) < 0.05f && MathF.Abs(p.Y) is > 0.03f and < 0.16f ? M("bone") : M("gel"),
+            default, Quaternion.Identity, default);
+        float nearest = float.MaxValue, fastest = 0;
+        for (int step = 0; step < 400; step++)
+        {
+            if (step * dt * speed < 0.09f)
+                foreach (int k in new[] { -1, 1 })
+                {
+                    var middle = new Vector3(0, k * (0.095f - step * dt * speed), 0);
+                    w.PullTowards(middle, 0.05f, middle - new Vector3(0, k * speed / 60, 0), 60);
+                }
+            w.Advance(dt, 1000);
+            for (int i = 0; i < w.Count; i++) fastest = MathF.Max(fastest, MathF.Sqrt(w.VX[i] * w.VX[i] + w.VY[i] * w.VY[i]));
+            if (step % 20 != 0) continue;
+            for (int i = 0; i < w.Count; i++)
+                for (int j = i + 1; j < w.Count; j++)
+                    if (!w.AreBonded(i, j)) nearest = MathF.Min(nearest, new Vector3(w.X[i] - w.X[j], w.Y[i] - w.Y[j], 0).Length());
+        }
+        Assert.True(nearest > 0.3f * h && fastest < 10, $"{nearest / h:0.00} spacings apart, fastest {fastest:0} m/s");
+    }
 }

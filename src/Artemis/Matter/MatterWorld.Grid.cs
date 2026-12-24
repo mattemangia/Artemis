@@ -126,7 +126,22 @@ namespace Artemis.Matter
         private int FullBonds => _dim == 2 ? 6 : 12;
 
         // Gas reaches two layers deep, so while there is any, everyone keeps a list.
-        private bool Interior(int i) => _nBonds[i] >= FullBonds && _gasCount == 0;
+        private bool Interior(int i) => _nBonds[i] >= FullBonds && _gasCount == 0 && !(_anySupple && InSoftTissue(i));
+
+        // Jelly shears and squashes so far that its neighbours' neighbours meet, or two bones inside it
+        // do, with every bond still whole. Without contacts they would pass into each other and fly
+        // apart once a bond broke.
+        private bool InSoftTissue(int i)
+        {
+            if (_info[_mx[i]].Supple) return true;
+            int first = i * _slots;
+            for (int s = 0; s < _nBonds[i]; s++)
+            {
+                int j = _bonds[first + s].J;
+                if (j >= 0 && _info[_mx[j]].Supple) return true;
+            }
+            return false;
+        }
 
         // Particles that have just lost a neighbour: find what they can touch and
         // tell the other side, without rebuilding everyone's list.

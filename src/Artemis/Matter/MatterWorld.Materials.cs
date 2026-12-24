@@ -22,7 +22,7 @@ namespace Artemis.Matter
             public float Melting, Ignition, Trigger, DetonationVelocity, Energy; // Energy: J per particle
             public float Rate, SofteningExponent, SpawnTemperature, TensileStress;
             public float Combustion, BurnTime, BurnTemperature, AshFraction;
-            public bool Bonded, Liquid, Explosive, Brittle, Metal, Tissue;
+            public bool Bonded, Liquid, Explosive, Brittle, Metal, Tissue, Supple;
         }
 
         private struct Pair
@@ -38,6 +38,7 @@ namespace Artemis.Matter
         private readonly List<int> _used = new List<int>();   // local -> registry index
         private readonly Dictionary<int, int> _local = new Dictionary<int, int>();
         private MaterialInfo[] _info = Array.Empty<MaterialInfo>();
+        private bool _anySupple;
         private Pair[] _pairs = Array.Empty<Pair>();
         private float _maxDiffusion = 1e-9f;
 
@@ -57,6 +58,7 @@ namespace Artemis.Matter
         {
             int n = _used.Count;
             _info = new MaterialInfo[n];
+            _anySupple = false;
             _pairs = new Pair[n * n];
             float stiffnessFactor = _dim == 2 ? (float)(Math.Sqrt(3) / 2) : (float)(1 / Math.Sqrt(2));
             for (int i = 0; i < n; i++)
@@ -114,6 +116,8 @@ namespace Artemis.Matter
                 d.AshFraction = Math.Max(0f, Math.Min(1f, m.AshFraction));
                 d.Metal = m.Category == MatterCategory.Metal;
                 d.Tissue = m.Category == MatterCategory.Organic;
+                d.Supple = d.Bonded && m.YoungsModulus < 7e6f;
+                _anySupple |= d.Supple;
             }
 
             float laplace = (_dim == 2 ? 2f / 3f : 0.5f) / (_h * _h);
