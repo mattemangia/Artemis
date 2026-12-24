@@ -225,6 +225,7 @@ namespace Artemis.Matter.Meshes
                 && inside[grid.Index(i, j, k)];
             int reach = (int)Math.Ceiling(2 * h / v);
             var added = new List<(int Cell, int Triangle)>();
+            var cores = new HashSet<int>();
             int thinSeeds = 0;
             foreach (Seed seed in seeds)
             {
@@ -234,6 +235,30 @@ namespace Artemis.Matter.Meshes
                 if ((down + up) * v >= 1.75f * h) continue;
                 thinSeeds++;
                 Vector3 middle = seed.Point + seed.Normal * ((up - down) * v / 2);
+                if (!planar && seed.Normal.LengthSquared() > 0.5f && Rod(ref middle, seed.Normal))
+                {
+                    // Thin across the normal too, a bar or a wire: widened only along the normals it would be
+                    // a cross with nothing at the corners, which the lattice fills by chance. Round, then.
+                    if (grid.Find(middle, out int ci, out int cj, out int ck) && cores.Add(grid.Index(ci, cj, ck)))
+                    {
+                        int r = (int)Math.Ceiling(h / v);
+                        var empty = new List<int>();
+                        int around = 0;
+                        for (int z = -r; z <= r; z++)
+                            for (int y = -r; y <= r; y++)
+                                for (int x = -r; x <= r; x++)
+                                {
+                                    if ((x * x + y * y + z * z) * v * v > h * h || !grid.Find(middle + new Vector3(x, y, z) * v, out int i, out int j, out int k))
+                                        continue;
+                                    around++;
+                                    if (!inside[grid.Index(i, j, k)]) empty.Add(grid.Index(i, j, k));
+                                }
+                        // Where a third of the ball is solid already, this is the skin of something thick.
+                        if (empty.Count > 0.67f * around)
+                            foreach (int cell in empty) added.Add((cell, seed.Triangle));
+                    }
+                    continue;
+                }
                 int half = (int)Math.Ceiling((2 * h - v) / v);
                 for (int s = 0; s <= half; s++)
                 {
@@ -242,6 +267,26 @@ namespace Artemis.Matter.Meshes
                     if (grid.Find(p, out int i, out int j, out int k) && !inside[grid.Index(i, j, k)])
                         added.Add((grid.Index(i, j, k), seed.Triangle));
                 }
+            }
+            // Inside, or on the surface itself: a sheet has no inside, yet it goes on along its plane.
+            bool Held(Vector3 p) => grid.Find(p, out int i, out int j, out int k)
+                && (inside[grid.Index(i, j, k)] || seedOf[grid.Index(i, j, k)] >= 0);
+            // Whether the solid at a point is also thin in a direction across the normal; the point moves to its middle.
+            bool Rod(ref Vector3 p, Vector3 normal)
+            {
+                Vector3 first = Vector3.Normalize(Vector3.Cross(normal, Math.Abs(normal.Y) < 0.9f ? Vector3.UnitY : Vector3.UnitX));
+                Vector3 from = p;
+                bool rod = false;
+                foreach (Vector3 t in new[] { first, Vector3.Cross(normal, first) })
+                {
+                    int down = 0, up = 0;
+                    while (down < reach && Held(from - t * ((down + 0.5f) * v))) down++;
+                    while (up < reach && down + up < reach && Held(from + t * ((up + 0.5f) * v))) up++;
+                    if ((down + up) * v >= 1.75f * h) continue;
+                    p += t * ((up - down) * v / 2);
+                    rod = true;
+                }
+                return rod;
             }
             volume.ThickenedFraction = seeds.Count > 0 ? thinSeeds / (float)seeds.Count : 0;
 

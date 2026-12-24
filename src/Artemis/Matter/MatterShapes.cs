@@ -19,6 +19,16 @@ namespace Artemis.Matter
         Vector3 HalfExtents { get; }
     }
 
+    /// <summary>
+    /// A shape with members thinner than the lattice can hold rigid: two layers of touching particles
+    /// fold like a chain, so their faces get the long bonds that slender wood has.
+    /// </summary>
+    public interface ISlenderShape : IMatterShape
+    {
+        /// <summary>Whether the particle at a local point belongs to such a member.</summary>
+        bool Stiffened(Vector3 local);
+    }
+
     /// <summary>Axis aligned box given by its full size.</summary>
     public sealed class BoxShape : IMatterShape
     {

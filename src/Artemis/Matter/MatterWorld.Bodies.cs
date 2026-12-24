@@ -171,7 +171,11 @@ namespace Artemis.Matter
                     AddBond(i, j, _h, 1f);
                 }
             }
-            StiffenSlenderWood(record.Particles, lookup);
+            HashSet<int>? stiffened = null;
+            if (shape is ISlenderShape slender)
+                for (int n = 0; n < points.Count; n++)
+                    if (keep[n] >= 0 && slender.Stiffened(points[n])) (stiffened ??= new HashSet<int>()).Add(keep[n]);
+            StiffenSlender(record.Particles, lookup, stiffened);
             DivideIntoBlocks(record.Particles, keep, points);
             foreach (int i in record.Particles) _nBonds0[i] = CloseBonds(i);
             _listDirty = true;
@@ -182,13 +186,14 @@ namespace Artemis.Matter
         private static readonly int[] HexFibres = { 3, 0, 0, 0, 3, 0, 3, -3, 0, -2, 4, 0 };
         private static readonly int[] FccFibres = { 4, 0, 0, 0, 4, 0, 0, 0, 4 };
 
+        // Also the parts a shape asks for (imported members drawn two particles thick, see ISlenderShape).
         // The lattice is hundreds of times softer than wood, and a pole two or three particles thick
         // would coil up before it broke. Long fibres along its faces stiffen it: a bond three times as
         // long is nine times as stiff against stretching the body, at no cost in time step. Stiffer, it
         // needs less strain to carry its loads, so the fibres tear at a smaller strain than the lattice.
-        private void StiffenSlenderWood(List<int> particles, Dictionary<(int i, int j, int k), int> lookup)
+        private void StiffenSlender(List<int> particles, Dictionary<(int i, int j, int k), int> lookup, HashSet<int>? stiffened)
         {
-            bool any = false;
+            bool any = stiffened != null;
             foreach (int i in particles) any |= _info[_mx[i]].Splinters;
             if (!any) return;
             // How many layers of particles cover each one, up to two; then the most nearby.
@@ -215,7 +220,7 @@ namespace Artemis.Matter
                 if (_nBonds[i] < FullBonds) surface.Add(i);
             for (int k = 0; k < most; k++) Spread(false);
             for (int k = 0; k < most; k++) Spread(true);
-            bool Slender(int i) => _info[_mx[i]].Splinters && depth[i] < most;
+            bool Slender(int i) => (_info[_mx[i]].Splinters || stiffened != null && stiffened.Contains(i)) && depth[i] < most;
 
             int[] fibres = _dim == 2 ? HexFibres : FccFibres;
             int limit = _dim == 2 ? 2 : 4;

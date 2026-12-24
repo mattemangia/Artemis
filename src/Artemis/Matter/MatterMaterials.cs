@@ -19,12 +19,43 @@ namespace Artemis.Matter
         /// <summary>The material with the given id. Throws if unknown.</summary>
         public static MatterMaterial ById(string id) => List[Index[id]];
 
-        /// <summary>Looks a material up by id.</summary>
+        /// <summary>Looks a material up by id. An id ending in "~NN" is the thinned variant of a material
+        /// (see <see cref="Thinned"/>), made when first asked for.</summary>
         public static bool TryGet(string id, out MatterMaterial material)
         {
             bool found = Index.TryGetValue(id, out int i);
             material = found ? List[i] : null!;
-            return found;
+            if (found) return true;
+            int at = id.LastIndexOf('~');
+            if (at <= 0 || !int.TryParse(id.AsSpan(at + 1), out int percent) || percent < 1 || percent > 99
+                || !Index.TryGetValue(id.Substring(0, at), out int whole)) return false;
+            material = Thinned(List[whole], percent);
+            return true;
+        }
+
+        /// <summary>
+        /// A material that fills only <paramref name="percent"/> of its volume: density, stiffness and strength
+        /// scaled together. A member drawn thicker than it is, to keep two particle layers, then weighs and
+        /// carries what its true section does.
+        /// </summary>
+        public static MatterMaterial Thinned(MatterMaterial whole, int percent)
+        {
+            if (whole == null) throw new ArgumentNullException(nameof(whole));
+            string id = whole.Id + "~" + percent;
+            lock (Gate)
+            {
+                if (Index.TryGetValue(id, out int i)) return List[i];
+                float share = percent / 100f;
+                MatterMaterial m = whole.Clone();
+                m.Id = id;
+                m.Density *= share;
+                m.YoungsModulus *= share;
+                m.YieldStrength *= share;
+                m.TensileStrength *= share;
+                m.FractureEnergy *= share;
+                Register(m);
+                return m;
+            }
         }
 
         /// <summary>Material stored at a registry index.</summary>
