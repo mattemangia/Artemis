@@ -327,6 +327,7 @@ namespace Artemis.Planetary.Surface
             internal float[] Elevation = null!, Initial = null!, Theta = null!, Biomass = null!, Fire = null!, Cloud = null!, Steam = null!;
             internal double[] Water = null!, Ice = null!, Lava = null!, Gas = null!, Condensed = null!, Escaped = null!, Scalars = null!;
             internal float[] FluxX = null!, FluxY = null!;
+            internal SeaWaveField? Sea; // kept in memory only
             internal int Seed;
             internal double VolcanicDrift;
             internal SurfaceCrater[] Craters = null!;
@@ -341,6 +342,7 @@ namespace Artemis.Planetary.Surface
             var e = Environment;
             return new Snapshot
             {
+                Sea = _sea?.Clone(_pool),
                 Elevation = (float[])_elevation.Clone(), Initial = (float[])_initialElevation.Clone(), Theta = (float[])_theta.Clone(),
                 Biomass = (float[])_biomass.Clone(), Fire = (float[])_fire.Clone(), Cloud = (float[])_cloud.Clone(),
                 Steam = (float[])_steam.Clone(), Fronts = _fronts.ConvertAll(f => (object)f.Clone()).ToArray(),
@@ -372,6 +374,8 @@ namespace Artemis.Planetary.Surface
             s.Water.CopyTo(_water, 0); s.Ice.CopyTo(_ice, 0); s.Lava.CopyTo(_lava, 0);
             s.Gas.CopyTo(_gas, 0); s.Condensed.CopyTo(_condensed, 0); s.Escaped.CopyTo(_escaped, 0);
             s.FluxX.CopyTo(_qx, 0); s.FluxY.CopyTo(_qy, 0);
+            DropSea();
+            _sea = s.Sea?.Clone(_pool);
             _craters.Clear(); _craters.AddRange(s.Craters);
             var e = Environment;
             e.Stars.Clear(); e.Stars.AddRange(s.Stars);
@@ -389,6 +393,7 @@ namespace Artemis.Planetary.Surface
             _tableGravity = -1;
             if (v[28] > 0) BuildVapourTable(v[28], v[29]);
             MarkTerrainDirty();
+            if (_sea != null) FindShores();
         }
 
         /// <summary>Stops the worker threads.</summary>

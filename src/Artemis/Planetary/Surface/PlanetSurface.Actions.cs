@@ -54,8 +54,11 @@ namespace Artemis.Planetary.Surface
             _craters.Add(crater);
 
             bool deep = _water[at] > 200;
-            Excavate(centre, diameter / 2, depth, melt, !deep);
-            if (deep) OceanCavity(centre, energy, radius, density, speed, sin, gravity);
+            bool fine = FineSeaWaves && ocean && StartSeaWaves(centre, WaterCavityDiameter(radius, density, speed, gravity, sin), gravity);
+            var bed = fine ? (float[])_elevation.Clone() : null;
+            Excavate(centre, diameter / 2, depth, melt, !deep && !fine);
+            if (fine) FineCavity(bed!, energy);
+            else if (deep) OceanCavity(centre, energy, radius, density, speed, sin, gravity);
             if (gradual) _fronts.Add(NewFront(centre, diameter / 2, energy));
             else ThermalPulse(centre, diameter / 2, energy);
 

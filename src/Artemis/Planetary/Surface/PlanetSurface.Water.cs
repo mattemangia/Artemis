@@ -23,7 +23,7 @@ namespace Artemis.Planetary.Surface
         public int LastWaveSteps { get; private set; }
 
         /// <summary>True while the shallow-water solver is running (tsunami or poured water).</summary>
-        public bool WavesActive => _waveTime > 0;
+        public bool WavesActive => _waveTime > 0 || _sea != null;
 
         private void InitWater()
         {
@@ -101,12 +101,15 @@ namespace Artemis.Planetary.Surface
             Array.Clear(_qx, 0, _n);
             Array.Clear(_qy, 0, _n);
             _waveTime = 0;
+            DropSea();
             RefreshGlobals();
         }
 
         private void StepWater(double dt)
         {
             Precipitation(dt);
+            // A step of many hours takes the fine waves past their life, and is not worth running them.
+            if (dt > 6 * 3600) DropSea();
             if (_waveTime > 0 && dt < 43200)
             {
                 RunShallowWater(dt);
@@ -114,6 +117,7 @@ namespace Artemis.Planetary.Surface
             }
             else
             {
+                DropSea();
                 if (_waveTime > 0)
                 {
                     _waveTime = 0;
@@ -295,6 +299,8 @@ namespace Artemis.Planetary.Surface
             _subDt = (float)Math.Min(stable, dt / steps);
             for (int s = 0; s < steps; s++)
             {
+                // The fine waves keep their true speed however few steps this grid takes.
+                StepSea(dt / steps);
                 _pool.For(Height, _fluxRow);
                 _pool.For(Height, _limitRow);
                 _pool.For(Height, _depthRow);
@@ -318,6 +324,13 @@ namespace Artemis.Planetary.Surface
         {
             float za = _elevation[a], zb = _elevation[b];
             float etaA = za + (float)_water[a], etaB = zb + (float)_water[b];
+            // Where sea meets land, the fine waves push the water ashore and draw it back.
+            if (_coast != null)
+            {
+                float level = (float)_seaLevel;
+                if (za > level && zb <= level) etaB += _coast[b];
+                else if (zb > level && za <= level) etaA += _coast[a];
+            }
             float h = Math.Max(etaA, etaB) - Math.Max(za, zb);
             if (h <= 0.01f) return 0;
             q -= g * h * dt * (etaB - etaA) / distance;
