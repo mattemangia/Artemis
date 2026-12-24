@@ -31,6 +31,12 @@ namespace Artemis.Matter
             _listDirty = true;
         }
 
+        /// <summary>Removes a particle at once into the air (<see cref="MatterLedger.MassVented"/>).</summary>
+        public void Vent(int index)
+        {
+            if (Usable(index)) Kill(index, ref _ledger.MassVented);
+        }
+
         // Vapour of a boiled particle: it cools, gives up its push and goes into the air.
         private void AgeVapour(int i, float dt)
         {
