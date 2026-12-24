@@ -353,6 +353,7 @@ namespace Artemis.Matter
         private void AgeGas(int i, float dt)
         {
             _age[i] += dt;
+            if ((_state[i] & (byte)MatterState.Detonated) == 0) { AgeVapour(i, dt); return; }
             ref MaterialInfo m = ref _info[_mx[i]];
             float energy = _node[i].Gas;
             float lost = energy * Math.Min(1f, dt / (0.1f * _h));
