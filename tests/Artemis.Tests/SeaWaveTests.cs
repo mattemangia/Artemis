@@ -234,6 +234,30 @@ public class SeaWaveTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void TheRateOfChangeFollowsTheHeights()
+    {
+        using var f = Field(width: 1024);
+        f.AddImpact(At(0, 0), 150e3);
+        f.Advance(3600);
+        int n = f.Width * f.Height;
+        float[] before = new float[n], after = new float[n], now = new float[n], rate = new float[n];
+        f.FillImage(before);
+        f.Advance(60);
+        f.FillImage(now, rate);
+        f.Advance(60);
+        f.FillImage(after);
+        double wrong = 0, all = 0;
+        for (int k = 0; k < n; k++)
+        {
+            double centred = (after[k] - before[k]) / 120.0;
+            wrong += (rate[k] - centred) * (rate[k] - centred);
+            all += centred * centred;
+        }
+        output.WriteLine($"rate off by {Math.Sqrt(wrong / all):P0} of its size (it is half a step behind)");
+        Assert.True(wrong < 0.04 * all);
+    }
+
+    [Fact]
     public void AStepDoesNotAllocate()
     {
         using var f = Field(threads: 1);

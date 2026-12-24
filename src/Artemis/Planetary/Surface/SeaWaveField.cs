@@ -38,7 +38,7 @@ namespace Artemis.Planetary.Surface
         public double StableStep { get; }
 
         private const float Dry = 10f;
-        private const double Manning = 0.025;
+        private const double Manning = 0.025, SpreadExponent = 0.3;
         // Damps what the grid can barely hold (the rate grows as the square of the frequency): a wave of four cells
         // fades in about two hours, the long rim wave hardly at all. Seconds.
         private const double Damping = 4;
@@ -428,7 +428,7 @@ namespace Artemis.Planetary.Surface
             _dt = (float)dt;
             for (int s = 0; s < steps; s++)
             {
-                _decay = SpreadingLoss ? (float)Math.Pow((Age + _t0) / (Age + _t0 + dt), 0.3) : 1f;
+                _decay = SpreadingLoss ? (float)Math.Pow((Age + _t0) / (Age + _t0 + dt), SpreadExponent) : 1f;
                 _pool.For(Height, _fluxRow);
                 _pool.For(Height, _heightRow);
                 Age += dt;
@@ -553,14 +553,17 @@ namespace Artemis.Planetary.Surface
         }
 
         /// <summary>
-        /// Writes the heights as an equirectangular image of <see cref="Width"/> × <see cref="Height"/> (row 0 north).
-        /// Land next to the sea takes the height of that sea, so that a coast drawn finer than this grid shows no gap.
+        /// Writes the heights as an equirectangular image of <see cref="Width"/> × <see cref="Height"/> (row 0 north),
+        /// and if asked how fast they change, m/s. Land next to the sea takes the values of that sea, so that a coast
+        /// drawn finer than this grid shows no gap.
         /// </summary>
-        public void FillImage(Span<float> image)
+        public void FillImage(Span<float> image, Span<float> rate = default)
         {
             int w = Width, h = Height;
-            if (image.Length < w * h) throw new ArgumentException("Buffer is too small.");
+            bool moving = !rate.IsEmpty;
+            if (image.Length < w * h || (moving && rate.Length < w * h)) throw new ArgumentException("Buffer is too small.");
             Span<bool> wet = new bool[w * h];
+            float perDamping = (float)(1 / Damping), loss = SpreadingLoss ? (float)(SpreadExponent / (Age + _t0)) : 0;
             for (int j = 0; j < h; j++)
             {
                 int k = _start[j], n = _count[j];
@@ -569,10 +572,16 @@ namespace Artemis.Planetary.Surface
                     double x = (i + 0.5) * n / w - 0.5;
                     int a = (int)Math.Floor(x);
                     float f = (float)(x - a);
-                    int left = k + (a + n) % n, right = k + (a + 1) % n;
+                    int left = k + (a + n) % n, right = k + (a + 1) % n, p = j * w + i;
                     float wl = _depth[left] > 0 ? 1 - f : 0, wr = _depth[right] > 0 ? f : 0;
-                    wet[j * w + i] = wl + wr > 1e-3f;
-                    image[j * w + i] = wl + wr > 1e-3f ? (_eta[left] * wl + _eta[right] * wr) / (wl + wr) : 0;
+                    wet[p] = wl + wr > 1e-3f;
+                    image[p] = wet[p] ? (_eta[left] * wl + _eta[right] * wr) / (wl + wr) : 0;
+                    // The last step's change of height is kept in what the damping added to it.
+                    if (moving)
+                        rate[p] = wet[p]
+                            ? ((_head[left] - _eta[left]) * wl + (_head[right] - _eta[right]) * wr) / (wl + wr) * perDamping
+                                - loss * image[p]
+                            : 0;
                 }
             }
             for (int j = 0; j < h; j++)
@@ -580,18 +589,21 @@ namespace Artemis.Planetary.Surface
                 {
                     int p = j * w + i;
                     if (wet[p]) continue;
-                    float sum = 0;
+                    float sum = 0, change = 0;
                     int count = 0;
-                    Take(image, wet, j * w + (i + 1) % w);
-                    Take(image, wet, j * w + (i + w - 1) % w);
-                    if (j > 0) Take(image, wet, p - w);
-                    if (j < h - 1) Take(image, wet, p + w);
-                    if (count > 0) image[p] = sum / count;
+                    Take(image, rate, wet, j * w + (i + 1) % w);
+                    Take(image, rate, wet, j * w + (i + w - 1) % w);
+                    if (j > 0) Take(image, rate, wet, p - w);
+                    if (j < h - 1) Take(image, rate, wet, p + w);
+                    if (count == 0) continue;
+                    image[p] = sum / count;
+                    if (moving) rate[p] = change / count;
 
-                    void Take(Span<float> from, Span<bool> mask, int q)
+                    void Take(Span<float> from, Span<float> speed, Span<bool> mask, int q)
                     {
                         if (!mask[q]) return;
                         sum += from[q];
+                        if (moving) change += speed[q];
                         count++;
                     }
                 }

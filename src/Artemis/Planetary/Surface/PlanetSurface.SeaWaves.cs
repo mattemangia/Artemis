@@ -173,6 +173,16 @@ namespace Artemis.Planetary.Surface
             if (_sea.Age > SeaLife || (_sea.Age > 1800 && _sea.Peak < SeaCalm)) DropSea();
         }
 
+        // When the fine waves are over, so is what the floods stirred on the climate grid: it would show as a second,
+        // coarse wave. Water left on land drains as runoff.
+        private void EndSea()
+        {
+            DropSea();
+            _waveTime = 0;
+            Array.Clear(_qx, 0, _n);
+            Array.Clear(_qy, 0, _n);
+        }
+
         private void DropSea()
         {
             _sea = null;

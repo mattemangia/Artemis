@@ -109,11 +109,13 @@ namespace Artemis.Planetary.Surface
         {
             Precipitation(dt);
             // A step of many hours takes the fine waves past their life, and is not worth running them.
-            if (dt > 6 * 3600) DropSea();
+            if (dt > 6 * 3600 && _sea != null) EndSea();
             if (_waveTime > 0 && dt < 43200)
             {
+                bool fine = _sea != null;
                 RunShallowWater(dt);
                 _waveTime = Math.Max(0, _waveTime - dt);
+                if (fine && _sea == null) EndSea();
             }
             else
             {
