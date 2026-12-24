@@ -487,6 +487,9 @@ namespace Artemis.Matter
             foreach (int i in _bodies[id].Particles.ToArray())
                 if (_body[i] == id) Kill(i, ref _ledger.MassErased);
             _bodies[id].Particles.Clear();
+            // The id is never handed out again: keep nothing for it but the record that holds its place.
+            _bodies[id].Particles.TrimExcess();
+            _ignored.RemoveWhere(pair => (int)(pair >> 32) == id || (int)pair == id);
         }
 
         /// <summary>Removes every particle within a radius.</summary>
