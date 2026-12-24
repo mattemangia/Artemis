@@ -64,6 +64,27 @@ namespace Artemis.Matter
         }
 
         /// <summary>
+        /// Lets the bonds of a particle take the set they are bent to: the lengths they have now become their
+        /// rest, as in a ductile metal loaded past yield, so that nothing springs back.
+        /// </summary>
+        public void YieldBonds(int index)
+        {
+            if (!Usable(index)) return;
+            int first = index * _slots;
+            for (int s = 0; s < _nBonds[index]; s++)
+            {
+                int j = _bonds[first + s].J;
+                if (j < 0) continue;
+                float length = Vector3.Distance(Position(index), Position(j));
+                if (!(length > 0)) continue;
+                _bonds[first + s].Rest = length;
+                int other = j * _slots;
+                for (int k = 0; k < _nBonds[j]; k++)
+                    if (_bonds[other + k].J == index) _bonds[other + k].Rest = length;
+            }
+        }
+
+        /// <summary>
         /// Breaks a share of the bonds of a particle, chosen from the two identities and the seed, so that
         /// the same load breaks the same bonds.
         /// </summary>
