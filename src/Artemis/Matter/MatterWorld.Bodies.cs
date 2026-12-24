@@ -28,6 +28,18 @@ namespace Artemis.Matter
         };
         private static readonly int[] Hex = { 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 1, -1, 0, -1, 1, 0 };
 
+        /// <summary>
+        /// How close to existing matter a particle of a new body may be made, in spacings (0.7 to 1). Contacts
+        /// begin at 1: what is made closer is pushed apart, which can throw small loose bodies.
+        /// </summary>
+        public float SpawnClearance
+        {
+            get => _spawnClearance;
+            set => _spawnClearance = Math.Min(1f, Math.Max(0.7f, value));
+        }
+
+        private float _spawnClearance = 0.7f;
+
         /// <summary>Number of body ids handed out.</summary>
         public int BodyCount => _bodies.Count;
 
@@ -125,7 +137,7 @@ namespace Artemis.Matter
             int total = 0;
             for (int n = 0; n < world.Length; n++)
             {
-                if (Occupied(world[n], 0.7f * _h))
+                if (Occupied(world[n], _spawnClearance * _h))
                 {
                     if (overlap == MatterOverlap.Reject) return -1;
                     keep[n] = -1;
