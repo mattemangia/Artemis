@@ -59,8 +59,9 @@ namespace Artemis.Planetary.Surface
             Excavate(centre, diameter / 2, depth, melt, !deep && !fine);
             if (fine) FineCavity(bed!, energy);
             else if (deep) OceanCavity(centre, energy, radius, density, speed, sin, gravity);
-            if (gradual) _fronts.Add(NewFront(centre, diameter / 2, energy));
-            else ThermalPulse(centre, diameter / 2, energy);
+            // A save holds only so many fronts.
+            if (gradual && _fronts.Count < 256) _fronts.Add(NewFront(centre, diameter / 2, energy));
+            else if (!gradual) ThermalPulse(centre, diameter / 2, energy);
 
             // Dust and soot veil: about 3 optical depths for a Chicxulub-sized (4e23 J) event.
             if (_globals.SurfacePressure > 100)
