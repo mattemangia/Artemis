@@ -25,7 +25,8 @@ namespace Artemis.Matter
     public sealed partial class MatterWorld
     {
         /// <summary>Version of the byte layout of <see cref="WriteState"/>.</summary>
-        public const int StateVersion = 1;
+        public const int StateVersion = 2;
+        private const int PlainStateVersion = 1;
 
         /// <summary>Changes when the solver does in a way that gives a saved state another meaning.</summary>
         public const int SolverVersion = 1;
@@ -40,7 +41,8 @@ namespace Artemis.Matter
             var w = new BinaryWriter(stream, Encoding.UTF8, true);
             int n = _count;
             w.Write(StateMagic);
-            w.Write(StateVersion);
+            // A world with no flows is written as before, so that older versions still read it.
+            w.Write(_flows.Length > 0 ? StateVersion : PlainStateVersion);
             w.Write(SolverVersion);
             w.Write(_dim);
             w.Write(_h);
@@ -187,6 +189,7 @@ namespace Artemis.Matter
                 WritePatch(w, data.A);
                 WritePatch(w, data.B);
             }
+            if (_flows.Length > 0) WriteFlows(w, _flows, _nextFlow);
             w.Flush();
         }
 
@@ -233,7 +236,8 @@ namespace Artemis.Matter
         private MatterSnapshot Parse(BinaryReader r)
         {
             Check(r.ReadUInt32() == StateMagic);
-            if (r.ReadInt32() != StateVersion) throw new InvalidDataException("The saved state has another format version.");
+            int version = r.ReadInt32();
+            if (version != StateVersion && version != PlainStateVersion) throw new InvalidDataException("The saved state has another format version.");
             if (r.ReadInt32() != SolverVersion) throw new InvalidDataException("The saved state comes from another version of the solver.");
             if (r.ReadInt32() != _dim || r.ReadSingle() != _h || r.ReadSingle() != _c || r.ReadInt32() != _capacity)
                 throw new InvalidDataException("The saved state does not match the world (dimensions, spacing, stiffness or particle budget).");
@@ -504,6 +508,7 @@ namespace Artemis.Matter
                 joints[k] = data;
             }
             s.Joints = joints;
+            if (version >= 2) { s.Flows = ReadFlows(r, out int nextFlow); s.NextFlow = nextFlow; }
 
             var next = (Node[])node.Clone();
             // The order of StateArrays.

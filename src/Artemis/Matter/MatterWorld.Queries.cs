@@ -19,6 +19,8 @@ namespace Artemis.Matter
         internal object[] Bodies = Array.Empty<object>(), Joints = Array.Empty<object>();
         internal MatterLedger Ledger;
         internal long[] Ignored = Array.Empty<long>();
+        internal Array Flows = null!;
+        internal int NextFlow;
     }
 
     public sealed partial class MatterWorld
@@ -242,7 +244,7 @@ namespace Artemis.Matter
             for (int k = 0; k < joints.Length; k++) joints[k] = Copy(_joints[k]);
             return new MatterSnapshot
             {
-                Owner = this, Arrays = copy, Count = _count, AwakeCount = _awakeCount, NextUid = _nextUid, GasCount = _gasCount,
+                Owner = this, Flows = (FlowSlot[])_flows.Clone(), NextFlow = _nextFlow, Arrays = copy, Count = _count, AwakeCount = _awakeCount, NextUid = _nextUid, GasCount = _gasCount,
                 NextJoint = _nextJoint, Time = _time, Steps = _steps, MaxSpeed = _maxSpeed, GasSpeed = _gasSpeed,
                 NextDetonation = _nextDetonation, ListDirty = _listDirty, AnySoft = _anySoft, Free = _free.ToArray(), Fresh = _fresh.ToArray(), Exposed = _exposed.ToArray(),
                 Used = _used.ToArray(), Detonations = detonations, Bodies = bodies, Joints = joints, Ledger = _ledger, Ignored = System.Linq.Enumerable.ToArray(_ignored),
@@ -273,6 +275,9 @@ namespace Artemis.Matter
             _listDirty = snapshot.ListDirty;
             _anySoft = snapshot.AnySoft;
             _ledger = snapshot.Ledger;
+            // The flows are replaced whole, never changed in place: a shallow copy is enough.
+            _flows = snapshot.Flows == null ? Array.Empty<FlowSlot>() : (FlowSlot[])((FlowSlot[])snapshot.Flows).Clone();
+            _nextFlow = snapshot.NextFlow;
             _ignored.Clear();
             foreach (long pair in snapshot.Ignored) _ignored.Add(pair);
             _free.Clear();
