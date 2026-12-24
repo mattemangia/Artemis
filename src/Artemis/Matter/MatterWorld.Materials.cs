@@ -10,6 +10,12 @@ namespace Artemis.Matter
         // Share of the soft side's breaking stretch at which it comes off bone.
         private const float TissueGrip = 0.3f;
 
+        // Splintering wood: how many times its real breaking strain a fibre takes, the same at
+        // any stiffness of the world (the strain of a bent beam is its curvature, and a soft
+        // lattice already bends it far), how far past it the fibre is gone, and how much more
+        // it takes to crush than to tear.
+        private const float WoodSnap = 4.5f, WoodTail = 1.15f, WoodCrush = 8f;
+
         private struct MaterialInfo
         {
             public float Mass, HeatCapacity;      // kg, J/K per particle
@@ -92,6 +98,15 @@ namespace Artemis.Matter
                 float strengthStress = Math.Max(1f, m.TensileStrength);
                 d.Softening = !d.Brittle ? 1f
                     : Math.Max(1f, Math.Min(12f, 2f * m.FractureEnergy * young / (strengthStress * strengthStress * _h)));
+                // Wood never flows: it flexes, springs back, and past its strength it cracks.
+                if (m.Splinters)
+                {
+                    d.Brittle = true;
+                    d.Ductility = 0f;
+                    d.Tensile = WoodSnap * m.TensileStrength / young;
+                    d.Softening = WoodTail;
+                    d.CompressionFactor *= WoodCrush;
+                }
                 d.Notch = 1f - Math.Max(0f, Math.Min(0.9f, m.NotchSensitivity));
                 d.Shard = Math.Max(0f, m.ShardSize);
                 d.Dice = Math.Max(0f, m.DiceSize);

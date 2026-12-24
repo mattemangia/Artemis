@@ -90,6 +90,17 @@ namespace Artemis.Matter
             Solid("balsa", "Balsa", "Balsa", MatterCategory.Wood, 160, 3, 12, 14, 0.01f, 1.2f, 0xFFEBD3A4, cp: 2900, cond: 0.055f);
             Solid("bamboo", "Bamboo", "Bambù", MatterCategory.Wood, 700, 18, 140, 160, 0.02f, 0.6f, 0xFFBFB45A, cp: 1600, cond: 0.17f);
             Solid("walnut", "Walnut", "Noce", MatterCategory.Wood, 650, 12, 55, 80, 0.018f, 1.4f, 0xFF5B3A26, cp: 2000, cond: 0.15f);
+            foreach (string id in new[] { "plywood", "balsa", "bamboo", "walnut" })
+            {
+                ById(id).Splinters = true;
+                ById(id).NotchSensitivity = 0.4f;
+            }
+            // Selected, seasoned and strapped with iron, as in the arm of a siege engine: it
+            // gives a little under its loads instead of cracking.
+            var fitted = ById("oak").Clone();
+            fitted.Id = "timber_fitted"; fitted.Name = "Fitted timber"; fitted.NameIt = "Legno da macchine";
+            fitted.Splinters = false; fitted.NotchSensitivity = 0;
+            Register(fitted);
             Solid("paper", "Paper", "Carta", MatterCategory.Organic, 800, 3, 20, 30, 0.03f, 0.3f, 0xFFF7F4EA, cp: 1340, cond: 0.05f);
             Solid("cardboard", "Cardboard", "Cartone", MatterCategory.Organic, 250, 0.5f, 5, 8, 0.05f, 0.5f, 0xFFB89466, cp: 1340, cond: 0.06f);
             Solid("rope_hemp", "Hemp", "Canapa", MatterCategory.Organic, 1100, 8, 250, 300, 0.03f, 0.3f, 0xFFC2A46A, cp: 1600, cond: 0.05f);
@@ -127,7 +138,7 @@ namespace Artemis.Matter
             Loose("thermite", "Thermite", "Termite", MatterCategory.Explosive, MatterPhase.Granular, 2500, 0.2f, 0.7f, 0.05f, 100, 0xFF8A4A38, 1e9f, 800, 3f);
 
             // Combustion: ignition K, MJ/kg, seconds, flame K, residue fraction.
-            Burns("oak", 573, 16, 12); Burns("pine", 553, 17, 8); Burns("walnut", 563, 16, 11); Burns("plywood", 560, 16, 7);
+            Burns("oak", 573, 16, 12); Burns("pine", 553, 17, 8); Burns("walnut", 563, 16, 11); Burns("plywood", 560, 16, 7); Burns("timber_fitted", 573, 16, 12);
             Burns("balsa", 540, 16, 2.5f); Burns("bamboo", 560, 16, 6); Burns("cork", 600, 26, 6); Burns("paper", 506, 15, 1.5f);
             Burns("cardboard", 510, 15, 2); Burns("rope_hemp", 530, 16, 3); Burns("sawdust", 530, 17, 2); Burns("grain", 600, 15, 4);
             Burns("coal", 730, 28, 25, 1500, 0.1f); Burns("rubber", 650, 32, 10, 1300, 0.1f); Burns("neoprene", 720, 24, 8, 1200, 0.2f);
