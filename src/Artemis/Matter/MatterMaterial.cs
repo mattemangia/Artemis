@@ -46,6 +46,11 @@ namespace Artemis.Matter
         /// </summary>
         public float NotchSensitivity { get; set; }
         /// <summary>
+        /// A fibrous wood that never yields: it flexes, springs back, and past its breaking
+        /// strain cracks right across.
+        /// </summary>
+        public bool Splinters { get; set; }
+        /// <summary>
         /// m. When not zero, the first break of a piece cuts it into radial cracks and
         /// rings around that point, the innermost this wide: annealed glass.
         /// </summary>

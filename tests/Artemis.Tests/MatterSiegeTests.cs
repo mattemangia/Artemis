@@ -28,8 +28,8 @@ public class MatterSiegeTests
         var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 4);
         Vector3 longTip = pivot - along * 1.5f, shortTip = pivot + along * 0.5f;
 
-        int frame = w.AddBody(new BoxShape(0.15f, 1.5f, depth), M("oak"), new Vector3(0, 0.75f, 0), Quaternion.Identity, Vector3.Zero, anchored: true);
-        int arm = w.AddBody(new BoxShape(2.0f, 0.15f, depth), M("oak"), pivot - along * 0.5f, turn, Vector3.Zero);
+        int frame = w.AddBody(new BoxShape(0.15f, 1.5f, depth), M("timber_fitted"), new Vector3(0, 0.75f, 0), Quaternion.Identity, Vector3.Zero, anchored: true);
+        int arm = w.AddBody(new BoxShape(2.0f, 0.15f, depth), M("timber_fitted"), pivot - along * 0.5f, turn, Vector3.Zero);
         Vector3 weightCentre = shortTip - new Vector3(0, weightRadius + 0.3f, 0);
         int weight = w.AddBody(new SphereShape(weightRadius), weightMaterial, weightCentre, Quaternion.Identity, Vector3.Zero);
         var stonePosition = new Vector3(longTip.X + 0.6f, 0.12f, 0);

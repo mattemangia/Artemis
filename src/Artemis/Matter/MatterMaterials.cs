@@ -166,6 +166,8 @@ namespace Artemis.Matter
             var pine = Add("pine", "Pine", "Pino", MatterCategory.Wood, MatterPhase.Solid, 500, 9, 30, 45, 0.015f, 1.5f, 0xFFD2A465, 1e9f, 2300, 0.12f);
             oak.IgnitionPoint = 573; pine.IgnitionPoint = 553;
             oak.ColorVariation = pine.ColorVariation = 0.14f; oak.StrengthVariation = pine.StrengthVariation = 0.25f;
+            oak.NotchSensitivity = pine.NotchSensitivity = 0.4f;
+            oak.Splinters = pine.Splinters = true;
 
             // Organic.
             var gel = Add("gel", "Ballistic gelatin", "Gelatina balistica", MatterCategory.Organic, MatterPhase.Solid, 1030, 0.001f, 0.25f, 0.5f, 1.2f, 6, 0xAAE8B86A, 320, 3900, 0.55f);
