@@ -61,6 +61,7 @@ namespace Artemis.Matter
             {
                 double left = simSeconds - done;
                 if (left <= simSeconds * 1e-6) break;
+                if (_awakeCount == 0 && _flows.Length > 0) WakeFlows();
                 // Nothing moving and nothing pending: time just passes.
                 if (_awakeCount == 0 && _detonations.Count == 0)
                 {
@@ -85,6 +86,7 @@ namespace Artemis.Matter
             _dt = dt;
             _sleepSteps = (int)Math.Min(4000, Math.Max(400, 0.2f / (0.3f * _h / _c)));
             ProcessDetonations();
+            if (_flows.Length > 0 && (_steps & 63) == 0) WakeFlows();
             if ((_steps & 15) == 0) SlowPass(dt * 16);
 
             _activeCount = 0;
@@ -247,6 +249,7 @@ namespace Artemis.Matter
             bool damper = gLength > 0;
             float air = Math.Max(0, Settings.AirDensity);
             bool allowSleep = Settings.AllowSleeping;
+            FlowSlot[] flows = _flows;
             int fullBonds = _dim == 2 ? 6 : 12;
             float wake2 = 4 * SleepSpeed * SleepSpeed, sleep2 = SleepSpeed * SleepSpeed;
             float quietAcceleration = 2f * gLength + 0.02f * SleepSpeed * invDt;
@@ -412,13 +415,21 @@ namespace Artemis.Matter
                 gx += mass * g.X * dt; gy += mass * g.Y * dt; gz += mass * g.Z * dt;
 
                 // Air drag on exposed particles; gas also mixes with the air.
+                float airHeat = 0, airHeating = 0, burner = 0;
                 float exposed = count >= fullBonds || !(air > 0) ? 0f : 1f - count / (float)fullBonds;
                 if (isGas || exposed > 0)
                 {
                     float wx = vx - wind.X, wy = vy - wind.Y, wz = vz - wind.Z;
+                    float boost = 1, grip = 0;
+                    if (flows.Length > 0 && FlowAt(flows, in a, _body[i], count == 0 && !isGas, mi, mass,
+                        out Vector3 stream, out boost, out grip, out airHeat, out airHeating, out burner))
+                    {
+                        wx -= stream.X; wy -= stream.Y; wz -= _dim == 3 ? stream.Z : 0;
+                    }
                     float speed = MathF.Sqrt(wx * wx + wy * wy + wz * wz);
                     float rate = 0.25f * air * h * h * exposed * invMass * speed;
                     if (isGas) rate += speed / (60f * h);
+                    rate = rate * boost + grip;
                     float lose = rate * dt / (1f + rate * dt);
                     dx0 -= (double)mass * wx * lose; dy0 -= (double)mass * wy * lose; dz0 -= (double)mass * wz * lose;
                     vx -= wx * lose; vy -= wy * lose; vz -= wz * lose;
@@ -464,6 +475,8 @@ namespace Artemis.Matter
                 float temperature = a.T + heat / _heatCapacity[i] + conduction * thermal;
                 if (!(temperature > 1f)) temperature = a.T;
                 else if (temperature > 1e5f) temperature = 1e5f;
+                if (airHeat > temperature) temperature += (airHeat - temperature) * MathF.Min(1f, airHeating * exposed * dt);
+                if (burner > temperature) temperature = burner;
                 Node o;
                 o.X = nx; o.Y = ny; o.Z = nz; o.T = temperature; o.Padding = 0;
                 o.VX = vx; o.VY = vy; o.VZ = vz; o.Gas = MathF.Max(0f, a.Gas + gasDelta);
