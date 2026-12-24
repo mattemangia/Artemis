@@ -75,8 +75,9 @@ namespace Artemis.Simulation
                 _islandIndex[bodies[i]] = i;
             }
 
-            foreach (var collision in collisions)
+            for (int i = 0; i < collisions.Count; i++)
             {
+                var collision = collisions[i];
                 if (collision.BodyA.BodyType != BodyType.Dynamic || collision.BodyB.BodyType != BodyType.Dynamic)
                     continue;
 
@@ -112,8 +113,9 @@ namespace Artemis.Simulation
             }
 
             // ...or when a moving kinematic body touches it.
-            foreach (var collision in collisions)
+            for (int i = 0; i < collisions.Count; i++)
             {
+                var collision = collisions[i];
                 IPhysicsBody? sleeper = null;
                 if (IsMovingKinematic(collision.BodyA)) sleeper = collision.BodyB;
                 else if (IsMovingKinematic(collision.BodyB)) sleeper = collision.BodyA;
@@ -133,6 +135,48 @@ namespace Artemis.Simulation
                 var body = bodies[i];
                 if (body.IsSleeping && body.BodyType == BodyType.Dynamic && _islandFlag[FindRoot(i)] == 1)
                     body.WakeUp();
+            }
+        }
+
+        /// <summary>
+        /// Gap (m) still counted as touching. Resting contacts overlap slightly or are
+        /// separated by rounding only.
+        /// </summary>
+        private const double ContactMargin = 0.05;
+
+        /// <summary>
+        /// Wakes what may have been resting on a body that has just been removed: the
+        /// bodies touching it and, through them, the sleeping bodies of the same pile.
+        /// Bodies elsewhere in the world are left asleep.
+        /// </summary>
+        internal static void WakeTouching(IReadOnlyList<IPhysicsBody> bodies, IPhysicsBody removed)
+        {
+            var margin = new Vector3D(ContactMargin, ContactMargin, ContactMargin);
+            var pending = new Stack<IPhysicsBody>();
+            pending.Push(removed);
+
+            while (pending.Count > 0)
+            {
+                var source = pending.Pop();
+                var box = source.BoundingBox;
+                var reach = new AABB(box.Min - margin, box.Max + margin);
+
+                for (int i = 0; i < bodies.Count; i++)
+                {
+                    var body = bodies[i];
+                    bool sleeping = body.IsSleeping;
+                    // An awake neighbour of the removed body may itself be holding up sleepers.
+                    bool carrier = !sleeping && ReferenceEquals(source, removed) &&
+                                   body.IsActive && body.BodyType == BodyType.Dynamic;
+                    if ((!sleeping && !carrier) || !reach.Intersects(body.BoundingBox))
+                        continue;
+
+                    if (sleeping)
+                        body.WakeUp();
+                    // Static bodies do not pass the disturbance on.
+                    if (body.BodyType == BodyType.Dynamic)
+                        pending.Push(body);
+                }
             }
         }
 

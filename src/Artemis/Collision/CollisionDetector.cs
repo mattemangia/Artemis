@@ -185,6 +185,7 @@ namespace Artemis.Collision
         // stacked boxes stable.
         private const double EdgeAxisRelativeTolerance = 0.95;
         private const double EdgeAxisAbsoluteTolerance = 0.01;
+        private const int MaxClipped = 16;
 
         /// <summary>
         /// Detects collision between two boxes using the Separating Axis Theorem and
@@ -196,19 +197,15 @@ namespace Artemis.Collision
             var rotA = Matrix3x3.FromQuaternion(boxA.Rotation);
             var rotB = Matrix3x3.FromQuaternion(boxB.Rotation);
 
-            var axesA = new Vector3D[]
-            {
-                new(rotA.M00, rotA.M10, rotA.M20),
-                new(rotA.M01, rotA.M11, rotA.M21),
-                new(rotA.M02, rotA.M12, rotA.M22)
-            };
+            Span<Vector3D> axesA = stackalloc Vector3D[3];
+            axesA[0] = new(rotA.M00, rotA.M10, rotA.M20);
+            axesA[1] = new(rotA.M01, rotA.M11, rotA.M21);
+            axesA[2] = new(rotA.M02, rotA.M12, rotA.M22);
 
-            var axesB = new Vector3D[]
-            {
-                new(rotB.M00, rotB.M10, rotB.M20),
-                new(rotB.M01, rotB.M11, rotB.M21),
-                new(rotB.M02, rotB.M12, rotB.M22)
-            };
+            Span<Vector3D> axesB = stackalloc Vector3D[3];
+            axesB[0] = new(rotB.M00, rotB.M10, rotB.M20);
+            axesB[1] = new(rotB.M01, rotB.M11, rotB.M21);
+            axesB[2] = new(rotB.M02, rotB.M12, rotB.M22);
 
             var halfA = boxA.HalfExtents;
             var halfB = boxB.HalfExtents;
@@ -317,33 +314,35 @@ namespace Artemis.Collision
             var eu = incAxes[incU] * Component(incHalf, incU);
             var ev = incAxes[incV] * Component(incHalf, incV);
 
-            var polygon = new List<Vector3D>(8)
-            {
-                incCenter + eu + ev,
-                incCenter - eu + ev,
-                incCenter - eu - ev,
-                incCenter + eu - ev
-            };
-            var scratch = new List<Vector3D>(8);
+            // A quad clipped by four planes has at most eight corners; the spare room
+            // covers rounding on degenerate faces.
+            Span<Vector3D> polygon = stackalloc Vector3D[MaxClipped];
+            Span<Vector3D> scratch = stackalloc Vector3D[MaxClipped];
+            polygon[0] = incCenter + eu + ev;
+            polygon[1] = incCenter - eu + ev;
+            polygon[2] = incCenter - eu - ev;
+            polygon[3] = incCenter + eu - ev;
+            int corners = 4;
 
             int refU = (refIndex + 1) % 3;
             int refV = (refIndex + 2) % 3;
-            ClipPolygon(polygon, scratch, refAxes[refU], Vector3D.Dot(refAxes[refU], refBody.Position) + Component(refHalf, refU));
-            ClipPolygon(polygon, scratch, -refAxes[refU], -Vector3D.Dot(refAxes[refU], refBody.Position) + Component(refHalf, refU));
-            ClipPolygon(polygon, scratch, refAxes[refV], Vector3D.Dot(refAxes[refV], refBody.Position) + Component(refHalf, refV));
-            ClipPolygon(polygon, scratch, -refAxes[refV], -Vector3D.Dot(refAxes[refV], refBody.Position) + Component(refHalf, refV));
+            ClipPolygon(polygon, ref corners, scratch, refAxes[refU], Vector3D.Dot(refAxes[refU], refBody.Position) + Component(refHalf, refU));
+            ClipPolygon(polygon, ref corners, scratch, -refAxes[refU], -Vector3D.Dot(refAxes[refU], refBody.Position) + Component(refHalf, refU));
+            ClipPolygon(polygon, ref corners, scratch, refAxes[refV], Vector3D.Dot(refAxes[refV], refBody.Position) + Component(refHalf, refV));
+            ClipPolygon(polygon, ref corners, scratch, -refAxes[refV], -Vector3D.Dot(refAxes[refV], refBody.Position) + Component(refHalf, refV));
 
             double refPlane = Vector3D.Dot(refNormal, refBody.Position) + Component(refHalf, refIndex);
 
-            var points = new List<ManifoldPoint>(polygon.Count);
-            foreach (var vertex in polygon)
+            Span<ManifoldPoint> points = stackalloc ManifoldPoint[MaxClipped];
+            int pointCount = 0;
+            foreach (var vertex in polygon.Slice(0, corners))
             {
                 double depth = refPlane - Vector3D.Dot(refNormal, vertex);
                 if (depth >= 0)
-                    points.Add(new ManifoldPoint { Position = vertex, Penetration = depth });
+                    points[pointCount++] = new ManifoldPoint { Position = vertex, Penetration = depth };
             }
 
-            if (points.Count == 0)
+            if (pointCount == 0)
             {
                 // Numerically degenerate overlap: fall back to a single point between
                 // the two faces so the pair is still resolved.
@@ -351,60 +350,76 @@ namespace Artemis.Collision
                 return CollisionInfo.Create(boxA, boxB, collisionNormal, facePenetration, fallback);
             }
 
-            return CollisionInfo.Create(boxA, boxB, collisionNormal, ReduceManifold(points));
+            // A single point needs no manifold array.
+            if (pointCount == 1)
+                return CollisionInfo.Create(boxA, boxB, collisionNormal, points[0].Penetration, points[0].Position);
+
+            return CollisionInfo.Create(boxA, boxB, collisionNormal, ReduceManifold(points.Slice(0, pointCount)));
         }
 
         /// <summary>
         /// Sutherland-Hodgman clip of a convex polygon against the half space
         /// <c>dot(normal, p) &lt;= offset</c>.
         /// </summary>
-        private static void ClipPolygon(List<Vector3D> polygon, List<Vector3D> scratch, Vector3D normal, double offset)
+        private static void ClipPolygon(Span<Vector3D> polygon, ref int count, Span<Vector3D> scratch, Vector3D normal, double offset)
         {
-            if (polygon.Count == 0)
+            if (count == 0)
                 return;
 
-            scratch.Clear();
-            var previous = polygon[polygon.Count - 1];
+            int kept = 0;
+            var previous = polygon[count - 1];
             double previousDistance = Vector3D.Dot(normal, previous) - offset;
 
-            foreach (var current in polygon)
+            for (int i = 0; i < count; i++)
             {
+                var current = polygon[i];
                 double currentDistance = Vector3D.Dot(normal, current) - offset;
 
                 if (currentDistance <= 0)
                 {
                     if (previousDistance > 0)
-                        scratch.Add(previous + (current - previous) * (previousDistance / (previousDistance - currentDistance)));
-                    scratch.Add(current);
+                        scratch[kept++] = previous + (current - previous) * (previousDistance / (previousDistance - currentDistance));
+                    scratch[kept++] = current;
                 }
                 else if (previousDistance <= 0)
                 {
-                    scratch.Add(previous + (current - previous) * (previousDistance / (previousDistance - currentDistance)));
+                    scratch[kept++] = previous + (current - previous) * (previousDistance / (previousDistance - currentDistance));
                 }
 
                 previous = current;
                 previousDistance = currentDistance;
             }
 
-            polygon.Clear();
-            polygon.AddRange(scratch);
+            scratch.Slice(0, kept).CopyTo(polygon);
+            count = kept;
         }
 
         /// <summary>
         /// Keeps at most four manifold points: the deepest one plus the three that
         /// span the largest area around it.
         /// </summary>
-        private static ManifoldPoint[] ReduceManifold(List<ManifoldPoint> points)
+        /// <summary>
+        /// Where manifold arrays come from. Set by a world around its own narrow phase
+        /// (see <see cref="Simulation.PhysicsWorld.PoolManifolds"/>); null means allocate.
+        /// </summary>
+        [ThreadStatic] internal static ManifoldPool? Pool;
+
+        private static ManifoldPoint[] ReduceManifold(ReadOnlySpan<ManifoldPoint> points)
         {
             const int max = ContactManifold.MaxContacts;
-            if (points.Count <= max)
-                return points.ToArray();
+            if (points.Length <= max)
+            {
+                var all = Pool?.Rent(points.Length) ?? new ManifoldPoint[points.Length];
+                points.CopyTo(all);
+                return all;
+            }
 
-            var result = new ManifoldPoint[max];
-            var used = new bool[points.Count];
+            var result = Pool?.Rent(max) ?? new ManifoldPoint[max];
+            Span<bool> used = stackalloc bool[points.Length];
+            used.Clear();
 
             int first = 0;
-            for (int i = 1; i < points.Count; i++)
+            for (int i = 1; i < points.Length; i++)
                 if (points[i].Penetration > points[first].Penetration) first = i;
             result[0] = points[first];
             used[first] = true;
@@ -413,7 +428,7 @@ namespace Artemis.Collision
             {
                 int best = -1;
                 double bestScore = -1;
-                for (int i = 0; i < points.Count; i++)
+                for (int i = 0; i < points.Length; i++)
                 {
                     if (used[i]) continue;
 
@@ -469,7 +484,7 @@ namespace Artemis.Collision
         private static bool TestAxis(
             Vector3D axis,
             Vector3D halfA, Vector3D halfB,
-            Vector3D[] axesA, Vector3D[] axesB,
+            ReadOnlySpan<Vector3D> axesA, ReadOnlySpan<Vector3D> axesB,
             Vector3D t,
             ref double minPenetration,
             ref Vector3D minAxis,
@@ -495,7 +510,7 @@ namespace Artemis.Collision
             return true;
         }
 
-        private static double ProjectBox(Vector3D halfExtents, Vector3D[] axes, Vector3D axis)
+        private static double ProjectBox(Vector3D halfExtents, ReadOnlySpan<Vector3D> axes, Vector3D axis)
         {
             return halfExtents.X * Math.Abs(Vector3D.Dot(axes[0], axis)) +
                    halfExtents.Y * Math.Abs(Vector3D.Dot(axes[1], axis)) +

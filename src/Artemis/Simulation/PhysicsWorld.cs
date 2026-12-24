@@ -20,6 +20,7 @@ namespace Artemis.Simulation
         #region Fields
 
         private readonly List<IPhysicsBody> _bodies;
+        private readonly HashSet<IPhysicsBody> _bodySet = new();
         private readonly List<IForce> _globalForces;
         private readonly List<ParticleSystem> _particleSystems;
         private readonly List<CollisionInfo> _collisions;
@@ -28,7 +29,6 @@ namespace Artemis.Simulation
         // Broad phase
         private readonly BroadPhaseGrid _grid = new();
         private CollisionInfo[] _narrowPhaseResults = new CollisionInfo[64];
-        private const int ParallelThreshold = 256;
 
         // Contact solving and sleeping
         private readonly ContactSolver _solver = new();
@@ -137,6 +137,14 @@ namespace Artemis.Simulation
         }
 
         /// <summary>
+        /// Number of bodies (when integrating) or candidate pairs (in the narrow phase)
+        /// from which the work is spread over the thread pool. Raise it, for example to
+        /// <see cref="int.MaxValue"/>, to keep a step on the calling thread when other
+        /// work competes for the cores. The results are the same either way.
+        /// </summary>
+        public int ParallelThreshold { get; set; } = 256;
+
+        /// <summary>
         /// Edge length of the broad-phase grid cells. Should be in the order of the
         /// size of a typical body.
         /// </summary>
@@ -228,7 +236,7 @@ namespace Artemis.Simulation
             _bodiesLock.EnterWriteLock();
             try
             {
-                if (!_bodies.Contains(body))
+                if (_bodySet.Add(body))
                 {
                     _bodies.Add(body);
                     _bodySnapshot = null;
@@ -246,15 +254,18 @@ namespace Artemis.Simulation
             _bodiesLock.EnterWriteLock();
             try
             {
-                removed = _bodies.Remove(body);
+                removed = _bodySet.Remove(body);
                 if (removed)
+                {
+                    _bodies.Remove(body);
                     _bodySnapshot = null;
+                }
             }
             finally { _bodiesLock.ExitWriteLock(); }
 
             // Whatever was resting on the removed body has lost its support.
             if (removed)
-                WakeAllBodies();
+                SleepManager.WakeTouching(GetBodySnapshot(), body);
 
             return removed;
         }
@@ -278,6 +289,7 @@ namespace Artemis.Simulation
             try
             {
                 _bodies.Clear();
+                _bodySet.Clear();
                 _bodySnapshot = null;
             }
             finally { _bodiesLock.ExitWriteLock(); }
@@ -358,7 +370,11 @@ namespace Artemis.Simulation
 
             // 2. Collision detection at the current positions.
             _grid.Build(bodies);
-            NarrowPhase(bodies);
+            _manifoldPool.Reset();
+            var previousPool = CollisionDetector.Pool;
+            CollisionDetector.Pool = PoolManifolds ? _manifoldPool : null;
+            try { NarrowPhase(bodies); }
+            finally { CollisionDetector.Pool = previousPool; }
 
             // 3. Wake sleeping bodies that are being disturbed, then solve contacts.
             _sleep.BuildIslands(bodies, _collisions);
@@ -388,6 +404,15 @@ namespace Artemis.Simulation
 
             OnPostStep?.Invoke(dt);
         }
+
+        private readonly ManifoldPool _manifoldPool = new();
+
+        /// <summary>
+        /// Reuses the contact point arrays of the previous step instead of allocating new
+        /// ones. Only safe when nobody keeps <see cref="CollisionInfo.Contacts"/> past the
+        /// next call to <see cref="Step"/>.
+        /// </summary>
+        public bool PoolManifolds { get; set; }
 
         private IPhysicsBody[] GetBodySnapshot()
         {

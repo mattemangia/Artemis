@@ -289,6 +289,91 @@ public class RigidBodyWorldTests
         Assert.InRange(platform.Position.Y, 0.999, 1.001);
         Assert.True(ball.Position.Y > 1.3, "ball fell through the kinematic platform");
     }
+
+    [Fact]
+    public void Adding_a_body_twice_keeps_one_copy_and_it_can_be_added_again_after_removal()
+    {
+        var world = new PhysicsWorld();
+        var a = RigidBody.CreateSphere(new Vector3D(0, 0, 0), 0.5, 1.0);
+        var b = RigidBody.CreateSphere(new Vector3D(5, 0, 0), 0.5, 1.0);
+        world.AddBody(a);
+        world.AddBody(b);
+        world.AddBody(a);
+        Assert.Equal(new IPhysicsBody[] { a, b }, world.Bodies);
+
+        Assert.True(world.RemoveBody(a));
+        Assert.False(world.RemoveBody(a));
+        world.AddBody(a);
+        Assert.Equal(new IPhysicsBody[] { b, a }, world.Bodies);
+
+        world.ClearBodies();
+        world.AddBody(a);
+        Assert.Single(world.Bodies);
+    }
+
+    [Fact]
+    public void Removing_a_support_wakes_its_pile_and_leaves_other_bodies_asleep()
+    {
+        var world = new PhysicsWorld();
+        world.CreateGround();
+        var half = new Vector3D(0.5, 0.5, 0.5);
+        var stack = new[] { 0.5, 1.5, 2.5 }.Select(y => RigidBody.CreateBox(new Vector3D(0, y, 0), half, 1.0)).ToArray();
+        var apart = RigidBody.CreateBox(new Vector3D(8, 0.5, 0), half, 1.0);
+        foreach (var body in stack.Append(apart))
+            world.AddBody(body);
+        Run(world, 3);
+        Assert.All(stack.Append(apart), b => Assert.True(b.IsSleeping));
+
+        world.RemoveBody(stack[0]);
+
+        Assert.False(stack[1].IsSleeping);
+        Assert.False(stack[2].IsSleeping);
+        Assert.True(apart.IsSleeping);
+        Run(world, 3);
+        Assert.InRange(stack[1].Position.Y, 0.45, 0.55);
+        Assert.InRange(stack[2].Position.Y, 1.4, 1.6);
+    }
+
+    [Fact]
+    public void Removing_the_ground_wakes_everything_resting_on_it()
+    {
+        var world = new PhysicsWorld();
+        var ground = world.CreateGround();
+        var left = RigidBody.CreateBox(new Vector3D(-20, 0.5, 0), new Vector3D(0.5, 0.5, 0.5), 1.0);
+        var right = RigidBody.CreateSphere(new Vector3D(20, 0.5, 0), 0.5, 1.0);
+        world.AddBody(left);
+        world.AddBody(right);
+        Run(world, 4);
+        Assert.True(left.IsSleeping && right.IsSleeping);
+
+        world.RemoveBody(ground);
+
+        Assert.False(left.IsSleeping);
+        Assert.False(right.IsSleeping);
+    }
+
+    [Fact]
+    public void Parallel_threshold_changes_the_threading_but_not_the_result()
+    {
+        static Vector3D[] Drop(int? threshold)
+        {
+            var world = new PhysicsWorld();
+            if (threshold is int value)
+                world.ParallelThreshold = value;
+            world.CreateGround();
+            var boxes = Enumerable.Range(0, 300).Select(i => RigidBody.CreateBox(
+                new Vector3D(i % 10 * 0.9, 0.5 + i / 100 * 1.05, i / 10 % 10 * 0.9), new Vector3D(0.5, 0.5, 0.5), 1.0)).ToArray();
+            foreach (var box in boxes)
+                world.AddBody(box);
+            Run(world, 1);
+            return boxes.Select(b => b.Position).ToArray();
+        }
+
+        Assert.Equal(256, new PhysicsWorld().ParallelThreshold);
+        var serial = Drop(int.MaxValue);
+        Assert.Equal(serial, Drop(null));
+        Assert.Equal(serial, Drop(1));
+    }
 }
 
 public class RigidBodyPropertyTests
@@ -437,5 +522,33 @@ public class CollisionDetectorTests
         Assert.NotNull(hit);
         Assert.Equal(4.0, hit!.Value.Distance, 6);
         Assert.Equal(-1.0, hit.Value.Normal.X, 6);
+    }
+
+    [Fact]
+    public void Box_box_detection_allocates_nothing_but_the_returned_manifold()
+    {
+        var half = new Vector3D(0.5, 0.5, 0.5);
+        var floor = RigidBody.CreateStaticBox(new Vector3D(0, 0, 0), half);
+        var resting = RigidBody.CreateBox(new Vector3D(0.1, 0.99, 0.2), half, 1.0);
+        var near = RigidBody.CreateBox(new Vector3D(1.1, 1.1, 0), half, 1.0);
+        near.Rotation = Quaternion.FromAxisAngle(Vector3D.Forward, Math.PI / 4);
+
+        static long Allocated(RigidBody a, RigidBody b, out CollisionInfo last)
+        {
+            last = CollisionDetector.Detect(a, b);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++)
+                last = CollisionDetector.Detect(a, b);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Assert.True(floor.BoundingBox.Intersects(near.BoundingBox));
+        Assert.Equal(0, Allocated(floor, near, out var miss));
+        Assert.False(miss.HasCollision);
+
+        long bytes = Allocated(floor, resting, out var hit);
+        Assert.Equal(4, hit.ContactCount);
+        // Four points of 32 bytes and the array header, once per call.
+        Assert.InRange(bytes, 1, 1000 * 200);
     }
 }

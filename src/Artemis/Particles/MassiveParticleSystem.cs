@@ -72,7 +72,17 @@ namespace Artemis.Particles
         private bool _gpuInitialized;
 
         // Thread management
-        private readonly int _threadCount;
+        private int _threadCount;
+
+        /// <summary>
+        /// Threads the CPU solver may use (default: one per core). With 1 nothing is
+        /// scheduled on the thread pool, so an update allocates nothing for it.
+        /// </summary>
+        public int Threads
+        {
+            get => _threadCount;
+            set => _parallelOptions.MaxDegreeOfParallelism = _threadCount = Math.Max(1, value);
+        }
         private readonly ParallelOptions _parallelOptions;
 
         // Object pool for temporary arrays
@@ -637,10 +647,13 @@ namespace Artemis.Particles
         /// Compacts the particle array by removing dead particles.
         /// Call periodically to maintain performance.
         /// </summary>
+        private int[] _compactMap = Array.Empty<int>();
+
         public void Compact()
         {
             int writeIndex = 0;
-            var newIndex = new int[_count];
+            if (_compactMap.Length < _count) _compactMap = new int[_count + _count / 2];
+            var newIndex = _compactMap;
 
             for (int readIndex = 0; readIndex < _count; readIndex++)
             {
