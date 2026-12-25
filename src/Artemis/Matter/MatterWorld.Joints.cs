@@ -455,7 +455,10 @@ namespace Artemis.Matter
             MatterJoint joint = data.Joint;
             Frame pivot = data.A.Body < 0 ? Solve(data.B) : Solve(data.A);
             Vector3 axis = CarriedAxis(data);
-            bool couple = joint.AboutCentres && joint.Kind == MatterJointKind.Torsion;
+            // A torsion spring between two free bodies is a pure couple. About the pivot, their flight would
+            // count as rotation around it (r x v), and the spring's damping would brake them in mid air.
+            bool couple = joint.Kind == MatterJointKind.Torsion && (joint.AboutCentres
+                || data.A.Body >= 0 && !_bodies[data.A.Body].Anchored && !_bodies[data.B.Body].Anchored);
             Vector3 pivotB = couple ? Centre(data.B.Body, pivot.Point) : pivot.Point;
             Spin(data.B.Body, pivotB, axis, out float inertiaB, out float speedB);
             float inertiaA = 0, speedA = 0;

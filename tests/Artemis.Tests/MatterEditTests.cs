@@ -347,6 +347,29 @@ public class MatterTransformAndGlassTests
 
 public class MatterStructureTests
 {
+    // Two free bodies joined by a torsion spring: their flight is not a turn about the hinge, so the spring's
+    // damping must not take any of it.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void TorsionSpringBetweenFreeBodies_DoesNotBrakeThem(int dim)
+    {
+        using var w = new MatterWorld(new MatterWorldSettings
+        {
+            Dimensions = dim, Spacing = 0.04f, SoundSpeedLimit = 150, Capacity = 8000, Gravity = Vector3.Zero, AirDensity = 0,
+        });
+        MatterMaterial oak = MatterMaterials.ById("oak");
+        var flight = new Vector3(10, 0, 0);
+        // The hinge stands well off the line of flight through the centres.
+        int a = w.AddBody(new BoxShape(0.12f, 0.4f, 0.12f), oak, new Vector3(0, 1.0f, 0), Quaternion.Identity, flight);
+        int b = w.AddBody(new BoxShape(0.12f, 0.4f, 0.12f), oak, new Vector3(0, 1.48f, 0), Quaternion.Identity, flight);
+        w.AddPin(a, b, new Vector3(0, 1.24f, 0));
+        w.AddTorsionSpring(a, b, new Vector3(0, 1.24f, 0), Vector3.UnitZ, 40f, 5f, 0f);
+        while (w.Time < 0.05f - 1e-4f) w.Advance(0.05f - w.Time, 4000);
+        foreach (int body in new[] { a, b })
+            Assert.InRange(w.GetBodyStats(body).MeanVelocity.X, 9.95f, 10.05f);
+    }
+
     [Fact]
     public void LoadedTorsionSpring_LetsItsBodySleep()
     {
