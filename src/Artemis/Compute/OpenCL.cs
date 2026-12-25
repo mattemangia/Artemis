@@ -390,7 +390,19 @@ namespace Artemis.Compute
         public OpenCLRuntime(OpenCLDeviceInfo device, string source, string options = "")
         {
             Device = device;
+            try
+            {
+                Build(device, source, options);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
 
+        private void Build(OpenCLDeviceInfo device, string source, string options)
+        {
             var properties = new[] { (IntPtr)0x1084 /* CL_CONTEXT_PLATFORM */, device.Platform, IntPtr.Zero };
             _context = OpenCL.clCreateContext(properties, 1, new[] { device.Device }, IntPtr.Zero, IntPtr.Zero, out int error);
             OpenCL.Check(error, "clCreateContext");

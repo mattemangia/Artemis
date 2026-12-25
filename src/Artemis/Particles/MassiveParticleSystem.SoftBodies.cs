@@ -36,6 +36,9 @@ namespace Artemis.Particles
             public float[] RestY = Array.Empty<float>();
             public float[] RestZ = Array.Empty<float>();
             public Quaternion Rotation = Quaternion.Identity;
+
+            /// <summary>Place in the flat arrays, or -1 while it has none.</summary>
+            public int FlatIndex = -1;
         }
 
         private readonly List<SoftBody> _softBodies = new();
@@ -449,22 +452,19 @@ namespace Artemis.Particles
 
         /// <summary>
         /// Copies the rotations of the flat arrays back into the clusters, so that a
-        /// rebuild keeps them.
+        /// rebuild keeps them. Bodies may have come and gone since the arrays were
+        /// built, so every cluster goes by its own index; new ones have none yet.
         /// </summary>
         private void StoreClusterRotations()
         {
-            if (_clusterCount == 0)
-                return;
-
-            int c = 0;
             foreach (var body in _softBodies)
             {
-                if (!body.Alive) continue;
                 foreach (var cluster in body.Clusters)
                 {
+                    int c = cluster.FlatIndex;
+                    if (c < 0) continue;
                     cluster.Rotation = new Quaternion(_clusterRotation[4 * c], _clusterRotation[4 * c + 1],
                         _clusterRotation[4 * c + 2], _clusterRotation[4 * c + 3]);
-                    c++;
                 }
             }
         }
@@ -512,6 +512,7 @@ namespace Artemis.Particles
                 if (!body.Alive) continue;
                 foreach (var cluster in body.Clusters)
                 {
+                    cluster.FlatIndex = c;
                     _clusterStart[c] = s;
                     _clusterRotation[4 * c] = cluster.Rotation.X;
                     _clusterRotation[4 * c + 1] = cluster.Rotation.Y;
@@ -645,7 +646,8 @@ namespace Artemis.Particles
                 for (int i = start; i < end; i++)
                 {
                     int from = _slotStart[i], to = _slotStart[i + 1];
-                    if (to <= from)
+                    // Frozen particles pin the body and keep their place.
+                    if (to <= from || (_flags[i] & (FlagAlive | FlagFrozen)) != FlagAlive || _invMass[i] <= 0)
                         continue;
 
                     float sx = 0, sy = 0, sz = 0;
@@ -805,17 +807,22 @@ namespace Artemis.Particles
         {
             int from = _clusterStart[c], to = _clusterStart[c + 1];
 
-            float total = 0, cx = 0, cy = 0, cz = 0;
+            // The centre of the rest shape is taken over the same particles as the
+            // centre of the cluster: once some have died the two would no longer
+            // correspond, and the goals would push the body along by the difference.
+            float total = 0, cx = 0, cy = 0, cz = 0, rx = 0, ry = 0, rz = 0;
             for (int k = from; k < to; k++)
             {
                 int i = _clusterMembers[k];
                 float m = (_flags[i] & FlagAlive) != 0 && _invMass[i] > 0 ? 1f / _invMass[i] : 0f;
                 cx += m * _posX[i]; cy += m * _posY[i]; cz += m * _posZ[i];
+                rx += m * _clusterRestX[k]; ry += m * _clusterRestY[k]; rz += m * _clusterRestZ[k];
                 total += m;
             }
             if (total <= 0)
                 return;
             cx /= total; cy /= total; cz /= total;
+            rx /= total; ry /= total; rz /= total;
 
             Vector3 a0 = default, a1 = default, a2 = default;
             for (int k = from; k < to; k++)
@@ -838,7 +845,7 @@ namespace Artemis.Particles
             var center = new Vector3(cx, cy, cz);
             for (int k = from; k < to; k++)
             {
-                var g = center + Vector3.Transform(new Vector3(_clusterRestX[k], _clusterRestY[k], _clusterRestZ[k]), q);
+                var g = center + Vector3.Transform(new Vector3(_clusterRestX[k] - rx, _clusterRestY[k] - ry, _clusterRestZ[k] - rz), q);
                 _goalX[k] = g.X;
                 _goalY[k] = g.Y;
                 _goalZ[k] = g.Z;
@@ -896,7 +903,7 @@ namespace Artemis.Particles
             rt.Run("soft_fit", _clusterCount, LocalSize, _clusterCount, g.ClusterStart, g.Members,
                 g.RestX, g.RestY, g.RestZ, g.Rotation, g.PX, g.PY, g.PZ, g.InvMass, g.Flags,
                 g.GoalX, g.GoalY, g.GoalZ);
-            rt.Run("soft_apply", n, LocalSize, n, g.SlotStart, g.Slots, g.Body, g.Alpha,
+            rt.Run("soft_apply", n, LocalSize, n, g.SlotStart, g.Slots, g.Body, g.InvMass, g.Flags, g.Alpha,
                 g.GoalX, g.GoalY, g.GoalZ, g.PX, g.PY, g.PZ);
         }
 
@@ -941,8 +948,8 @@ namespace Artemis.Particles
 
         /// <summary>
         /// Rewrites the soft bodies after <see cref="Compact"/> has moved particles.
-        /// Removed particles leave their clusters; the remaining rest shape is
-        /// re-centred.
+        /// Removed particles leave their clusters. A cluster reduced to fewer than four
+        /// is given up, and particles that no cluster holds any more become loose grains.
         /// </summary>
         private void RemapSoftBodies(int[] newIndex)
         {
@@ -953,11 +960,7 @@ namespace Artemis.Particles
                 if (!body.Alive)
                     continue;
 
-                var kept = new List<int>(body.Members.Length);
-                foreach (int i in body.Members)
-                    if (newIndex[i] >= 0) kept.Add(newIndex[i]);
-                body.Members = kept.ToArray();
-
+                var held = new HashSet<int>();
                 var clusters = new List<Cluster>();
                 foreach (var cluster in body.Clusters)
                 {
@@ -971,15 +974,10 @@ namespace Artemis.Particles
                         rx.Add(cluster.RestX[k]); ry.Add(cluster.RestY[k]); rz.Add(cluster.RestZ[k]);
                     }
 
-                    if (members.Count < 4)
+                    if (members.Count < 4 && members.Count < cluster.Members.Length)
                         continue;
 
-                    // Re-centre the rest shape on the members that are left.
-                    float mx = 0, my = 0, mz = 0;
-                    for (int k = 0; k < members.Count; k++) { mx += rx[k]; my += ry[k]; mz += rz[k]; }
-                    mx /= members.Count; my /= members.Count; mz /= members.Count;
-                    for (int k = 0; k < members.Count; k++) { rx[k] -= mx; ry[k] -= my; rz[k] -= mz; }
-
+                    held.UnionWith(members);
                     clusters.Add(new Cluster
                     {
                         Members = members.ToArray(),
@@ -988,10 +986,19 @@ namespace Artemis.Particles
                     });
                 }
 
-                body.Clusters = clusters;
-                if (body.Members.Length == 0 || clusters.Count == 0)
+                var kept = new List<int>(body.Members.Length);
+                foreach (int i in body.Members)
                 {
-                    foreach (int i in body.Members) _softOf[i] = -1;
+                    int moved = newIndex[i];
+                    if (moved < 0) continue;
+                    if (held.Contains(moved)) kept.Add(moved);
+                    else _softOf[moved] = -1;
+                }
+
+                body.Members = kept.ToArray();
+                body.Clusters = clusters;
+                if (kept.Count == 0)
+                {
                     body.Alive = false;
                     _aliveSoftBodies--;
                 }

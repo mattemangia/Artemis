@@ -13,7 +13,8 @@ namespace Artemis.Particles
     public partial class MassiveParticleSystem
     {
         // Host and device copies of the particle state.
-        private bool _hostStale;     // the device has newer data than the host arrays
+        private volatile bool _hostStale; // the device has newer data than the host arrays
+        private readonly object _syncGate = new object();
         private bool _deviceStale = true; // the host has changed data the device lacks
 
         private int[] _intScratch = Array.Empty<int>();
@@ -39,16 +40,23 @@ namespace Artemis.Particles
         private string? _gpuError;
 
         /// <summary>
-        /// Makes the host arrays current before they are read.
+        /// Makes the host arrays current before they are read. Several threads may ask at
+        /// once: the first one downloads, the others wait for it.
         /// </summary>
         private void SyncHost()
         {
             if (!_hostStale)
                 return;
-            _hostStale = false;
+
+            lock (_syncGate)
+            {
+                if (!_hostStale)
+                    return;
 #if !NETSTANDARD2_1
-            DownloadState();
+                DownloadState();
 #endif
+                _hostStale = false;
+            }
         }
 
         /// <summary>
@@ -81,6 +89,7 @@ namespace Artemis.Particles
             if (_deviceStale)
             {
                 UploadState();
+                _softUploaded = false; // the CPU solver may have turned the clusters
                 _deviceStale = false;
             }
             UploadSoftBodies();

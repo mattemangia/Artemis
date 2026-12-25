@@ -738,6 +738,10 @@ world.SetSoftBodyStiffness(jelly, 0.02f);   // go limp
 world.DissolveSoftBody(jelly);              // or fall apart into loose grains
 ```
 
+Freeze some particles of a soft body (`SetFrozen`) to pin it: they keep their place and
+the rest hangs from them. Particles that die leave the body, which keeps the shape of
+what is left; after `Compact()`, pieces too small to hold a shape become loose grains.
+
 Measured on a 1 m cube (1,000 particles) dropped from 1 m:
 
 | Stiffness | Damping | Squashed to | Rebound of the centre | At rest after |

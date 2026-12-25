@@ -403,16 +403,18 @@ __kernel void soft_fit(int clusterCount,
 
     int from = clusterStart[c], to = clusterStart[c + 1];
     float total = 0;
-    float3 center = (float3)(0);
+    float3 center = (float3)(0), restCenter = (float3)(0);
     for (int k = from; k < to; k++)
     {
         int i = members[k];
         float m = (flags[i] & FLAG_ALIVE) != 0 && invMass[i] > 0 ? 1.0f / invMass[i] : 0.0f;
         center += m * (float3)(px[i], py[i], pz[i]);
+        restCenter += m * (float3)(restX[k], restY[k], restZ[k]);
         total += m;
     }
     if (total <= 0) return;
     center /= total;
+    restCenter /= total;
 
     float3 a0 = (float3)(0), a1 = (float3)(0), a2 = (float3)(0);
     for (int k = from; k < to; k++)
@@ -443,21 +445,22 @@ __kernel void soft_fit(int clusterCount,
 
     for (int k = from; k < to; k++)
     {
-        float3 g = center + quat_rotate(q, (float3)(restX[k], restY[k], restZ[k]));
+        float3 g = center + quat_rotate(q, (float3)(restX[k], restY[k], restZ[k]) - restCenter);
         goalX[k] = g.x; goalY[k] = g.y; goalZ[k] = g.z;
     }
 }
 
-/* One particle per work item: move towards the mean of its clusters' goals. */
+/* One particle per work item: move towards the mean of its clusters' goals.
+   Frozen particles pin the body and keep their place. */
 __kernel void soft_apply(int n, __global const int* slotStart, __global const int* slots, __global const int* body,
-    __global const float* alpha,
+    __global const float* invMass, __global const uchar* flags, __global const float* alpha,
     __global const float* goalX, __global const float* goalY, __global const float* goalZ,
     __global float* px, __global float* py, __global float* pz)
 {
     int i = get_global_id(0);
     if (i >= n) return;
     int from = slotStart[i], to = slotStart[i + 1];
-    if (to <= from) return;
+    if (to <= from || (flags[i] & (FLAG_ALIVE | FLAG_FROZEN)) != FLAG_ALIVE || invMass[i] <= 0) return;
 
     float3 sum = (float3)(0);
     for (int k = from; k < to; k++)
