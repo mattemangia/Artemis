@@ -181,8 +181,12 @@ namespace Artemis.Matter
         /// <summary><see cref="MatterState"/> bits.</summary>
         public ReadOnlySpan<byte> State => new ReadOnlySpan<byte>(_state, 0, _count);
 
-        /// <summary>Stops the worker threads.</summary>
-        public void Dispose() => _workers.Dispose();
+        /// <summary>Stops the worker threads and frees what the graphics card holds.</summary>
+        public void Dispose()
+        {
+            DisposeGpu();
+            _workers.Dispose();
+        }
 
         private void Dirty(int i)
         {

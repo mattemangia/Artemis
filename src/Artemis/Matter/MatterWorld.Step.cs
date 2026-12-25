@@ -71,8 +71,15 @@ namespace Artemis.Matter
                     _time += left;
                     return simSeconds;
                 }
+                if (_useGpu && TryGpuBatch((float)left, maxSubSteps - s, out int ran, out double simulated))
+                {
+                    done += simulated;
+                    s += ran - 1;
+                    continue;
+                }
                 float dt = StableTimeStep;
                 if (dt > left) dt = (float)left;
+                LastStepOnGpu = false;
                 Step(dt);
                 done += dt;
             }

@@ -363,6 +363,9 @@ namespace Artemis.Compute
         internal static extern int clEnqueueNDRangeKernel(IntPtr queue, IntPtr kernel, uint workDim, IntPtr globalOffset,
             nuint[] globalSize, nuint[]? localSize, uint numEvents, IntPtr waitList, IntPtr evt);
 
+        [DllImport(Library)] internal static extern int clEnqueueWriteBuffer(IntPtr queue, IntPtr buffer, uint blocking, nuint offset, nuint size, IntPtr data, uint numEvents, IntPtr waitList, IntPtr evt);
+        [DllImport(Library)] internal static extern int clEnqueueReadBuffer(IntPtr queue, IntPtr buffer, uint blocking, nuint offset, nuint size, IntPtr data, uint numEvents, IntPtr waitList, IntPtr evt);
+        [DllImport(Library)] internal static extern int clFlush(IntPtr queue);
         [DllImport(Library)] internal static extern int clFinish(IntPtr queue);
         [DllImport(Library)] internal static extern int clReleaseMemObject(IntPtr buffer);
         [DllImport(Library)] internal static extern int clReleaseKernel(IntPtr kernel);
@@ -472,6 +475,50 @@ namespace Artemis.Compute
 
         public void Read(IntPtr buffer, byte[] data, int count) => OpenCL.Check(
             count <= 0 ? 0 : OpenCL.clEnqueueReadBuffer(_queue, buffer, 1, 0, (nuint)count, data, 0, IntPtr.Zero, IntPtr.Zero), "clEnqueueReadBuffer");
+
+        /// <summary>Copies <paramref name="count"/> blittable values to the device, from element <paramref name="start"/> of both.</summary>
+        public void WriteRange<T>(IntPtr buffer, T[] data, int start, int count) where T : unmanaged => Transfer(buffer, data, start, count, true);
+
+        /// <summary>Copies values back from the device.</summary>
+        public void ReadRange<T>(IntPtr buffer, T[] data, int start, int count) where T : unmanaged => Transfer(buffer, data, start, count, false);
+
+        private void Transfer<T>(IntPtr buffer, T[] data, int start, int count, bool write) where T : unmanaged
+        {
+            if (count <= 0)
+                return;
+            if (start < 0 || start + (long)count > data.Length)
+                throw new ArgumentOutOfRangeException(nameof(count));
+            var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                int size = System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+                IntPtr host = pin.AddrOfPinnedObject() + start * size;
+                OpenCL.Check(write
+                    ? OpenCL.clEnqueueWriteBuffer(_queue, buffer, 1, (nuint)((long)start * size), (nuint)((long)count * size), host, 0, IntPtr.Zero, IntPtr.Zero)
+                    : OpenCL.clEnqueueReadBuffer(_queue, buffer, 1, (nuint)((long)start * size), (nuint)((long)count * size), host, 0, IntPtr.Zero, IntPtr.Zero),
+                    write ? "clEnqueueWriteBuffer" : "clEnqueueReadBuffer");
+            }
+            finally
+            {
+                pin.Free();
+            }
+        }
+
+        public void SetArg(IntPtr kernel, int index, IntPtr buffer) =>
+            OpenCL.Check(OpenCL.clSetKernelArg(kernel, (uint)index, (nuint)IntPtr.Size, ref buffer), "clSetKernelArg");
+
+        public void SetArg(IntPtr kernel, int index, int value) =>
+            OpenCL.Check(OpenCL.clSetKernelArg(kernel, (uint)index, 4, ref value), "clSetKernelArg");
+
+        public void SetArg(IntPtr kernel, int index, float value) =>
+            OpenCL.Check(OpenCL.clSetKernelArg(kernel, (uint)index, 4, ref value), "clSetKernelArg");
+
+        /// <summary>Queues a kernel over <paramref name="global"/> items; the driver picks the work-group size.</summary>
+        public void Launch(IntPtr kernel, nuint[] global) => OpenCL.Check(
+            OpenCL.clEnqueueNDRangeKernel(_queue, kernel, 1, IntPtr.Zero, global, null, 0, IntPtr.Zero, IntPtr.Zero),
+            "clEnqueueNDRangeKernel");
+
+        public void Flush() => OpenCL.Check(OpenCL.clFlush(_queue), "clFlush");
 
         public void FillInt(IntPtr buffer, int value, int count)
         {
