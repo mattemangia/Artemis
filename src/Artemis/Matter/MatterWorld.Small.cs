@@ -39,6 +39,15 @@ namespace Artemis.Matter
             return touch;
         }
 
+        // A fast small thing aimed at a hole of a lattice would be through before the little it
+        // overlaps the sites around can stop it: it meets them sooner, more the faster it is.
+        private float Braced(float touch, float vx, float vy, float vz)
+        {
+            float squared = vx * vx + vy * vy + vz * vz;
+            if (squared <= 900f) return touch;
+            return Math.Max(touch, _h * Math.Min(0.86f, 0.76f + 0.002f * ((float)Math.Sqrt(squared) - 30f)));
+        }
+
         // Broken glass is finer than a particle can say: it goes between those of standing glass
         // and out of the way of the small thing that broke it, so both leave the pane.
         private bool Passes(int a, int b, float sizeA, float sizeB)

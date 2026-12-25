@@ -97,6 +97,28 @@ public class MatterSmallThingTests
             }
     }
 
+    // A rod head first, the worst case: its weight stands behind the particle that meets the hole.
+    [Theory]
+    [InlineData(2, 60f)]
+    [InlineData(3, 10f)]
+    [InlineData(3, 40f)]
+    [InlineData(3, 60f)]
+    [InlineData(3, 90f)]
+    public void ARodDoesNotPassBetweenTheParticlesOfAWall(int dim, float speed)
+    {
+        float step = H / 8;
+        for (int a = 0; a < 8; a++)
+            for (int b = 0; b < (dim == 3 ? 8 : 1); b++)
+            {
+                using var w = World(dim);
+                w.Settings.Gravity = Vector3.Zero;
+                Wall(w);
+                int rod = Rod(w, new Vector3(-0.4f, 1 + a * step, dim == 3 ? b * step : 0), speed);
+                Run(w, 0.8f / speed);
+                Assert.True(w.GetBodyStats(rod).Max.X < 0.08f, $"through at {a}, {b}: {w.GetBodyStats(rod).Max.X}");
+            }
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(3)]

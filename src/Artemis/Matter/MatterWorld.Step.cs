@@ -324,6 +324,7 @@ namespace Artemis.Matter
                     ref Pair p = ref At(pairs, row + mats[j]);
                     bool fluid = ((st | sj) & LiquidBit) != 0;
                     float touch = sized ? Reach(size[i], size[j]) : h;
+                    if (sized && _dim == 3 && (size[i] > 0) != (size[j] > 0)) touch = Braced(touch, a.VX - n.VX, a.VY - n.VY, a.VZ - n.VZ);
                     float range = touch;
                     bool soft2 = false;
                     if (isGas || otherGas) range = isGas && otherGas ? gasRange : gasSolidRange;
