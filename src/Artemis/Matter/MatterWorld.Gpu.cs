@@ -146,6 +146,8 @@ namespace Artemis.Matter
             public IntPtr Params, Org, PosA, PosB, VelA, VelB, Prm, Bonds, Meta, Work, Contacts, ContactCount;
             public IntPtr Pairs, Info, Ref, Acc, Impact, StrikeOn, StrikeSpeed, Wake, Ctl, Head, Next, Cell, Ignored, Scrapes;
             public Float4[] HScrapes = Array.Empty<Float4>();
+            // The samples the batch has brought back so far, four each.
+            public readonly List<Float4> Scraped = new();
             public float[] Times = Array.Empty<float>();
             public readonly GpuParams[] P = new GpuParams[1];
             public readonly int[] Control = new int[4];
@@ -250,8 +252,9 @@ namespace Artemis.Matter
 
         // Particles compared and sent together, and summed together on the device.
         private const int SendBlock = 256, SumBlock = 256;
-        // Fast contacts a batch can bring back (as in the kernels): it stops when half is used.
-        private const int ScrapeRoom = 16384;
+        // Fast contacts the device can hold between two readings (as in the kernels): the batch stops when
+        // half is used.
+        private const int ScrapeRoom = 65536;
         private const int ChangedBonds = 1, ChangedImpact = 2, ChangedStrikes = 4, ChangedWake = 8;
 
         private GpuState? _gpu;
@@ -353,6 +356,7 @@ namespace Artemis.Matter
             _packChunk ??= PackChunk;
             _workers.Run(_packChunk, chunks, n / ParticlesPerThread - 1);
             Upload(g, n, slots, dt);
+            g.Scraped.Clear();
             BuildContacts(g, n, 0);
 
             var done = 0;
@@ -393,6 +397,7 @@ namespace Artemis.Matter
                     rt.Launch(gather, g.Global);
                 }
                 rt.ReadRange(g.Ctl, g.Control, 0, 4);
+                if (g.Control[3] > 0) DrainScrapes(g);
                 int halt = Math.Min(g.Control[0], g.Control[1]);
                 int ran = halt == Never ? run : halt - done + 1;
                 // About three milliseconds of work to a command buffer.
@@ -431,6 +436,26 @@ namespace Artemis.Matter
             Apply(g, n, slots, done, StepLength(dt, left, count, done - 1), time, jointsDone);
             executed = done;
             simulated = time;
+        }
+
+        // Takes what the substeps run so far have written of fast contacts, and empties the buffer for the next.
+        private void DrainScrapes(GpuState g)
+        {
+            int written = g.Control[3], held = Math.Min(written, ScrapeRoom);
+            if (g.HScrapes.Length == 0) g.HScrapes = new Float4[4 * ScrapeRoom];
+            g.Runtime.ReadRange(g.Scrapes, g.HScrapes, 0, 4 * held);
+            // With no room left the last substep is only partly told: leave it out, the same each time.
+            float last = float.MaxValue;
+            if (written > ScrapeRoom)
+            {
+                last = 0;
+                for (int k = 0; k < held; k++) last = Math.Max(last, g.HScrapes[4 * k].X);
+            }
+            for (int k = 0; k < held; k++)
+                if (g.HScrapes[4 * k].X < last)
+                    for (int c = 0; c < 4; c++) g.Scraped.Add(g.HScrapes[4 * k + c]);
+            g.Control[3] = 0;
+            g.Runtime.WriteRange(g.Ctl, g.Control, 3, 1);
         }
 
         // The particles that joints in motion read or push: their patches, and for motors and torsion
@@ -711,11 +736,6 @@ namespace Artemis.Matter
             else Array.Clear(g.HStrikeSpeed, 0, n);
             if ((changed & ChangedWake) != 0) Read(rt, g.Wake, g.HWake, n);
             else Array.Clear(g.HWake, 0, n);
-            if (g.Control[3] > 0)
-            {
-                if (g.HScrapes.Length == 0) g.HScrapes = new Float4[4 * ScrapeRoom];
-                Read(rt, g.Scrapes, g.HScrapes, 4 * Math.Min(g.Control[3], ScrapeRoom));
-            }
 
             // The impulses, for the ledger, are added up on the device.
             int blocks = (n + SumBlock - 1) / SumBlock;
@@ -849,22 +869,17 @@ namespace Artemis.Matter
         // wrote them in: by substep, particle, then partner, the floor last; no more to a chunk than there.
         private void ApplyDeviceScrapes(GpuState g, int n, int done, long before, double start)
         {
-            int written = g.Control[3];
-            if (written <= 0 || !Tracing) return;
-            int held = Math.Min(written, ScrapeRoom);
-            Float4[] a = g.HScrapes;
-            var keys = new (int Step, int I, int J, int At)[held];
-            int count = 0;
-            for (int k = 0; k < held; k++)
+            List<Float4> a = g.Scraped;
+            int count = a.Count / 4;
+            if (count == 0 || !Tracing) return;
+            var keys = new (int Step, int I, int J, int At)[count];
+            for (int k = 0; k < count; k++)
             {
                 Float4 head = a[4 * k];
-                int step = (int)head.X;
-                // With no room left the last substep is only partly told: leave it out, the same each time.
-                if (written > ScrapeRoom && step >= done - 1) continue;
                 int j = (int)head.Z;
-                keys[count++] = (step, (int)head.Y, j < 0 ? int.MaxValue : j, k);
+                keys[k] = ((int)head.X, (int)head.Y, j < 0 ? int.MaxValue : j, k);
             }
-            Array.Sort(keys, 0, count);
+            Array.Sort(keys);
 
             double time = _time;
             long steps = _steps;

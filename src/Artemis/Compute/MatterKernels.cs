@@ -56,7 +56,7 @@ typedef struct { float restitution, trigger, notch; int flags; } Info;
 #define CHANGED_WAKE 8
 
 #define SCRAPE_SPEED2 64.0f
-#define SCRAPE_ROOM 16384
+#define SCRAPE_ROOM 65536
 
 #define SLEEP_SPEED 0.03f
 #define STRIKE_SPEED 2.0f
