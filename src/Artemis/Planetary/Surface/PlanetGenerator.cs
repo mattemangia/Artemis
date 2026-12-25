@@ -178,6 +178,7 @@ namespace Artemis.Planetary.Surface
             double temperature = Math.Max(3, Greenhouse(mix, pressure, s, moist));
             if (p.IsGiant) temperature = Math.Max(50, teq);
             if (a == PlanetArchetype.Lava) temperature = Math.Max(temperature, 1500);
+            if (o.SurfaceTemperature is double start) temperature = Math.Max(3, Math.Min(5000, start));
             p.SurfaceTemperature = temperature;
 
             bool wet = a == PlanetArchetype.EarthLike || a == PlanetArchetype.Ocean || a == PlanetArchetype.SuperEarth || a == PlanetArchetype.Tundra;

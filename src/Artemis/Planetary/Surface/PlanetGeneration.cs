@@ -98,6 +98,8 @@ namespace Artemis.Planetary.Surface
         public bool? Rivers;
         /// <summary>Polar cap extent 0 (none) .. 1 (global).</summary>
         public double? PolarCaps;
+        /// <summary>Mean surface temperature the world starts with, K; worked out from light and air if null.</summary>
+        public double? SurfaceTemperature;
         /// <summary>Surface pressure, Pa.</summary>
         public double? SurfacePressure;
         /// <summary>Atmosphere composition.</summary>
