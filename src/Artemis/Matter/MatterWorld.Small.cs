@@ -39,6 +39,11 @@ namespace Artemis.Matter
             return touch;
         }
 
+        // The particles of a small thing are set closer than their size where its shape asks for it:
+        // they do not push each other, or one that broke would fly apart like a charge.
+        private bool OfOne(int i, int j) =>
+            _size[i] > 0 && _size[j] > 0 && _body[i] == _body[j] && !_info[_mx[i]].Cullet && !_info[_mx[j]].Cullet;
+
         // A fast small thing aimed at a hole of a lattice would be through before the little it
         // overlaps the sites around can stop it: it meets them sooner, more the faster it is.
         private float Braced(float touch, float vx, float vy, float vz)
