@@ -59,6 +59,25 @@ public class ImpactClimateTests
     }
 
     [Fact]
+    public void ALongStepInAWinterKeepsTheSeasonsAveraged()
+    {
+        var (jump, walk) = Pair(SmallEarth);
+        using var a = jump;
+        using var b = walk;
+        // Northern winter where the sun stands: a step of years must not keep it there.
+        foreach (var s in new[] { jump, walk })
+        {
+            SetDistance(s, 1, 0.4091, 1.5 * Math.PI);
+            s.Environment.OrbitalPeriod = Year;
+            s.ApplyImpact(Vector3.UnitX, 4e23, 5000, 2700);
+        }
+        jump.Step(9 * Year);
+        for (int i = 0; i < 18; i++) walk.Step(Year / 2);
+        _out.WriteLine($"one step {jump.Globals.MeanTemperature:F1} K, half years {walk.Globals.MeanTemperature:F1} K");
+        Assert.InRange(jump.Globals.MeanTemperature - walk.Globals.MeanTemperature, -5, 5);
+    }
+
+    [Fact]
     public void NuclearWinterFollowsTheSoot()
     {
         double Coldest(double soot)

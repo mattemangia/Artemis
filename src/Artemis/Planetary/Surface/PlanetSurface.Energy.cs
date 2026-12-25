@@ -100,13 +100,18 @@ namespace Artemis.Planetary.Surface
             dt = Math.Min(dt, 1e11);
             // Under a veil a long step is cut into months, or a passing winter would be applied to all of it.
             const double month = 30 * 86400.0;
+            // The parts keep the sunlight of the whole step: a step of years must not stop in one season.
+            _wholeStep = dt;
             for (int i = 0; i < 240 && dt > 1.5 * month && _veil.Total > 0.01; i++)
             {
                 Advance(month);
                 dt -= month;
             }
             Advance(dt);
+            _wholeStep = 0;
         }
+
+        private double _wholeStep;
 
         private void Advance(double dt)
         {
@@ -217,7 +222,7 @@ namespace Artemis.Planetary.Surface
             }
 
             double orbit = Finite(e.OrbitalPeriod, 0, 1e18);
-            _annualMean = e.Obliquity != 0 && orbit > 0 && dt > orbit / 3;
+            _annualMean = e.Obliquity != 0 && orbit > 0 && Math.Max(dt, _wholeStep) > orbit / 3;
             if (!_annualMean) return;
             double tilt = Math.Sin(Finite(e.Obliquity, -Math.PI, Math.PI));
             for (int j = 0; j < Height; j++)
