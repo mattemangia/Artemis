@@ -270,7 +270,10 @@ namespace Artemis.Matter
                     if (length <= reach && length > 1e-3f * size) pairs.Add((length, a, b));
                 }
             pairs.Sort((x, y) => x.Length != y.Length ? x.Length.CompareTo(y.Length) : x.A != y.A ? x.A.CompareTo(y.A) : x.B.CompareTo(y.B));
-            foreach (var (length, a, b) in pairs) AddBond(keep[a], keep[b], length, 1f);
+            // Bonds shorter than the lattice's strain more at the same blow: a thrown stone's
+            // are held stronger, or it would shatter where a real one only bounces.
+            float stone = 4f * (_h / size) * (_h / size);
+            foreach (var (length, a, b) in pairs) AddBond(keep[a], keep[b], length, materials[a].Category == MatterCategory.Rock && materials[b].Category == MatterCategory.Rock ? stone : 1f);
             foreach (int i in record.Particles) _nBonds0[i] = CloseBonds(i);
             _listDirty = true;
             return body;
