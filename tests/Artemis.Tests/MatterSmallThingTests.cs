@@ -137,6 +137,24 @@ public class MatterSmallThingTests
         Assert.Equal(damaged, w.GetBodyStats(wall).Damage > 0);
     }
 
+    // A pane two particles thick: a hole, and the thing goes through, a little slower.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void GoesThroughAWindowItBreaks(int dim)
+    {
+        using var w = World(dim);
+        w.Settings.Gravity = Vector3.Zero;
+        int pane = w.AddBody(new BoxShape(0.24f, 1.3f, 1.3f), MatterMaterials.ById("glass"), new Vector3(0, 1, 0), Quaternion.Identity, Vector3.Zero);
+        int whole = w.GetBodyStats(pane).Count;
+        int rod = Rod(w, new Vector3(-0.35f, 1, 0), 14);
+        Run(w, 0.15f);
+        MatterBodyStats s = w.GetBodyStats(rod);
+        Assert.InRange(whole - w.GetBodyStats(pane).Count, 1, 12);
+        Assert.True(s.CenterOfMass.X > 0.2f, $"stopped at {s.CenterOfMass.X}");
+        Assert.InRange(s.MeanVelocity.X, 1, 14);
+    }
+
     // Enough particles for more than one thread to work.
     private static MatterWorld Busy(int threads)
     {

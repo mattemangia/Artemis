@@ -28,7 +28,8 @@ namespace Artemis.Matter
         // lattice cannot show that: its particle is stretched as a whole and by a blow that would
         // crack a real pane it barely moves. So a blow above the energy a material takes on a
         // spot does it directly: what is brittle breaks away from its neighbours, wood loses a
-        // few bonds (a chip, which shows).
+        // few bonds (a chip, which shows). Glass and ceramic fall to pieces too small for the
+        // particles: theirs goes, leaving the hole, and the striker goes on with what energy is left.
         private const float StrikeSpeed = 2f;
         private const int ChipBonds = 3;
 
@@ -51,8 +52,10 @@ namespace Artemis.Matter
         private void Strike(int by, int on, float speed)
         {
             int n = _nBonds[on];
-            if (n == 0 || !Alive(on) || !Alive(by)) return;
+            if (!Alive(on) || !Alive(by)) return;
             ref MaterialInfo m = ref _info[_mx[on]];
+            // A loose shard that is struck again crumbles too; anything else loose is just pushed.
+            if (n == 0 && !m.Crumbles) return;
             float mass = 0;
             foreach (int i in _bodies[_body[by]].Particles)
                 if (_body[i] == _body[by] && Alive(i)) mass += _mass[i];
@@ -83,6 +86,22 @@ namespace Artemis.Matter
             CompactBonds(on);
             Wake(on);
             Emit(new MatterEvent { Kind = MatterEventKind.BondBroken, Position = Position(on), Velocity = Velocity(by), Intensity = 1f, Material = _mat[on] });
+            if (take < n || !m.Crumbles) return;
+            Kill(on, ref _ledger.MassErased);
+            Slow(_body[by], (float)Math.Sqrt(Math.Max(0f, 1f - m.Shatters / energy)));
+        }
+
+        // Scales the velocity of a whole body: the energy that breaking something took from it.
+        private void Slow(int body, float keep)
+        {
+            foreach (int i in _bodies[body].Particles)
+            {
+                if (_body[i] != body || !Alive(i) || (_state[i] & (byte)MatterState.Fixed) != 0) continue;
+                ref Node n = ref _node[i];
+                double lost = _mass[i] * (keep - 1.0);
+                _ledger.ImpulseDrag.Add(lost * n.VX, lost * n.VY, lost * n.VZ);
+                n.VX *= keep; n.VY *= keep; n.VZ *= keep;
+            }
         }
 
         private void FindSized()

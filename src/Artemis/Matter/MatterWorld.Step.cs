@@ -383,8 +383,13 @@ namespace Artemis.Matter
                                 Velocity = new Vector3(a.VX, a.VY, a.VZ), Intensity = -vn, Material = _mat[i],
                             };
                         }
-                        if (sized && -vn > StrikeSpeed && size[i] > 0 && size[j] == 0 && _info[mi].Hard && _nBonds[j] > 0)
-                            q.Strikes.Add((i, j, -vn));
+                        // What crumbles also goes where the thing only scrapes it, at the rim of its hole.
+                        if (sized && vn < 0 && size[i] > 0 && size[j] == 0 && _info[mi].Hard)
+                        {
+                            bool crumbles = _info[mats[j]].Crumbles;
+                            float blow = crumbles ? MathF.Sqrt(rvx * rvx + rvy * rvy + rvz * rvz) : -vn;
+                            if (blow > StrikeSpeed && (crumbles || _nBonds[j] > 0)) q.Strikes.Add((i, j, blow));
+                        }
                         float trigger = _info[mi].Trigger;
                         if (trigger > 0 && !isGas && -vn > trigger && _detTime[i] == float.MaxValue) q.Trigger.Add(i);
                         touching = true;
