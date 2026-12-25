@@ -45,6 +45,10 @@
     <Optimize Condition="'$(ArtemisDebug)' == 'true'">false</Optimize>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Artemis.Tests" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
     <PackageReference Include="System.Text.Json" Version="8.0.5" />
   </ItemGroup>
