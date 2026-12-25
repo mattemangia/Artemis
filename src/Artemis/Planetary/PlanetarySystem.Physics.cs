@@ -169,7 +169,7 @@ namespace Artemis.Planetary
             var e1 = Vector3D.Cross(axis, Math.Abs(axis.Z) < 0.9 ? new Vector3D(0, 0, 1) : new Vector3D(1, 0, 0)).Normalized;
             var e2 = Vector3D.Cross(axis, e1);
             double m = 0.01 * b.Mass / count;
-            b.Mass -= m * count;
+            var mix = Shed(b, m * count);
             double speed = 1.02 * Math.Sqrt(G * b.Mass / (1.1 * b.Radius));
             var momentum = Vector3D.Zero;
             for (int i = 0; i < count; i++)
@@ -179,7 +179,7 @@ namespace Artemis.Planetary
                 var tangent = e2 * Math.Cos(a) - e1 * Math.Sin(a);
                 var v = b.Velocity + tangent * speed;
                 momentum += tangent * (speed * m);
-                AddParticle(b, b.Position + radial * (1.1 * b.Radius), v, ParticleDebris, m, Mantle(b.Composition));
+                AddParticle(b, b.Position + radial * (1.1 * b.Radius), v, ParticleDebris, m, mix);
             }
             b.Velocity -= momentum / b.Mass;
             b.SpinPeriod *= 1.08;

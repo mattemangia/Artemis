@@ -94,7 +94,7 @@ public class MatterGlassTests
     [Fact]
     public void AStruckConcreteWall_BreaksIntoBlocks()
     {
-        (int Blocks, float Loose) Strike(float block)
+        (int Blocks, float Loose) Strike(float block, float speed)
         {
             var material = MatterMaterials.ById("concrete").Clone();
             material.Id = "concrete_blocks_" + block;
@@ -102,7 +102,7 @@ public class MatterGlassTests
             if (!MatterMaterials.TryGet(material.Id, out _)) MatterMaterials.Register(material);
             using var w = new MatterWorld(new MatterWorldSettings { Dimensions = 2, Spacing = 0.05f, SoundSpeedLimit = 250, Capacity = 5000, Threads = 1 });
             int wall = w.AddBody(new BoxShape(0.35f, 2.4f), MatterMaterials.ById(material.Id), new Vector3(0, 1.25f, 0), Quaternion.Identity, Vector3.Zero);
-            w.AddBody(new SphereShape(0.25f), MatterMaterials.ById("steel_mild"), new Vector3(-0.6f, 1.4f, 0), Quaternion.Identity, new Vector3(8, 0, 0));
+            w.AddBody(new SphereShape(0.25f), MatterMaterials.ById("steel_mild"), new Vector3(-0.6f, 1.4f, 0), Quaternion.Identity, new Vector3(speed, 0, 0));
             Run(w, 1);
             int count = w.GetBodyStats(wall).Count, loose = 0;
             for (int i = 0; i < w.Count; i++)
@@ -110,8 +110,16 @@ public class MatterGlassTests
             return (w.CountFragments(wall, 8), loose / (float)count);
         }
 
-        var grains = Strike(0);
-        var blocks = Strike(0.22f);
+        // How one wall breaks is chaotic, and rounding differs between processors: several blows are averaged.
+        (float Blocks, float Loose) Average(float block)
+        {
+            float[] speeds = { 7, 7.5f, 8, 8.5f, 9 };
+            var all = speeds.Select(v => Strike(block, v)).ToArray();
+            return ((float)all.Average(x => x.Blocks), all.Average(x => x.Loose));
+        }
+
+        var grains = Average(0);
+        var blocks = Average(0.22f);
         Assert.True(blocks.Blocks >= 1.5f * grains.Blocks, $"{blocks} against {grains}");
         Assert.True(blocks.Loose < 0.7f * grains.Loose, $"{blocks} against {grains}");
     }

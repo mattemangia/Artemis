@@ -18,8 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-14 is an Apple M1: the NEON path of the solver.
-        os: [macos-14, windows-latest, ubuntu-latest]
+        # macos-15 runs on Apple silicon: the NEON path of the solver.
+        os: [macos-15, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

@@ -52,10 +52,10 @@ namespace Artemis.Tests
             Assert.True(planets.Max(b => b.Mass) > 0.1 * 5.972e24);
             Assert.All(planets, b => Assert.InRange(b.Density, 1500, 7000));
             Assert.InRange((sys.TotalMass() - 1e21) / mass, 1 - 1e-9, 1 + 1e-9);
-            // The materials are where the matter went.
-            double now = sys.Bodies.Skip(1).Sum(b => b.Mass * b.Composition.Water);
+            // The materials are where the matter went; seas boiled by impacts are steam in the atmosphere.
+            double now = sys.Bodies.Skip(1).Sum(b => b.Mass * (b.Composition.Water + b.Composition.Gas));
             for (int i = 0; i < sys.ParticleCount; i++) now += sys.ParticleMass[i] * sys.ParticleComposition(i).Water;
-            Assert.InRange(now / water, 0.98, 1.02);
+            Assert.InRange(now / water, 1 - 1e-6, 1 + 1e-6);
             bool free = false;
             for (int i = 0; i < sys.ParticleCount; i++)
             {

@@ -214,6 +214,19 @@ namespace Artemis.Planetary
         /// <summary>The rock and ice of a body without its core: what impacts and tides throw off.</summary>
         private static Composition Mantle(Composition c) => new Composition(0.1 * c.Iron, c.Silicate, c.Water, c.Gas);
 
+        // Takes matter off a body and tells what it is made of. What stays behind is richer in iron by as much as the
+        // debris is poorer, so no material is made or lost.
+        private static Composition Shed(CelestialBody b, double mass)
+        {
+            var own = b.Composition;
+            double rest = b.Mass - mass, light = 0.1 * own.Iron + own.Silicate + own.Water + own.Gas;
+            // Too much to come from the mantle alone: the core goes with it.
+            var gone = mass < 0.9 * light * b.Mass ? Mantle(own) : own;
+            if (rest > 0) b.Composition = Blend(own, b.Mass, gone, -mass);
+            b.Mass = rest;
+            return gone;
+        }
+
         internal static Composition Material(PlanetLayer layer)
         {
             switch (layer)

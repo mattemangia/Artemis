@@ -608,7 +608,7 @@ namespace Artemis.Planetary
             var random = new Random(body.Craters.Count * 7919 + 192);
             double m = mass / count;
             var launchVelocity = body.Velocity;
-            body.Mass -= mass;
+            var mix = Shed(body, mass);
             // Point-source scaling: the mass thrown faster than v falls as v^-1.65, and the fast material comes from
             // near the centre. Neighbouring launch points move alike, so the ejecta opens as a curtain instead of
             // flying apart as separate shots. The powers and limits keep the energy below 2% of the impact's.
@@ -629,7 +629,7 @@ namespace Artemis.Planetary
                 // Launch within the crater, not 45 degrees away around the planet.
                 double angle = Math.Min(0.1, crater.AngularRadius) * from;
                 var radial = dir * Math.Cos(angle) + outward * Math.Sin(angle);
-                AddParticle(body, body.Position + radial * (body.Radius * 1.00001), velocity, ParticleDebris, m, Mantle(body.Composition));
+                AddParticle(body, body.Position + radial * (body.Radius * 1.00001), velocity, ParticleDebris, m, mix);
             }
             // Preserve absolute particle velocities when the remnant recoils.
             RehostParticles(body, body, true);
