@@ -523,6 +523,19 @@ namespace Artemis.Matter
             return removed;
         }
 
+        /// <summary>
+        /// Puts a body to sleep where it is, as if it had already settled: for scenes that start
+        /// at rest, which then cost nothing until something moves them, wakes them or changes their
+        /// supports. Its particles lose their velocity. Does nothing when
+        /// <see cref="MatterWorldSettings.AllowSleeping"/> is off, and leaves burning matter and gas awake.
+        /// </summary>
+        public void Rest(int body)
+        {
+            if (!Settings.AllowSleeping || !ValidBody(body)) return;
+            foreach (int i in _bodies[body].Particles)
+                if (_body[i] == body && (_state[i] & (GasBit | (byte)MatterState.Burning)) == 0) PutToSleep(i);
+        }
+
         // Puts small bodies to sleep as a whole, which stops them jittering.
         private void RestBodies()
         {
