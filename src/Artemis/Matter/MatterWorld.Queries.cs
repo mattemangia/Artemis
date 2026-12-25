@@ -19,6 +19,7 @@ namespace Artemis.Matter
         internal object[] Bodies = Array.Empty<object>(), Joints = Array.Empty<object>();
         internal MatterLedger Ledger;
         internal long[] Ignored = Array.Empty<long>();
+        internal Array Marks = Array.Empty<MatterMark>();
         internal Array Flows = null!;
         internal int NextFlow;
     }
@@ -106,8 +107,8 @@ namespace Artemis.Matter
                 {
                     int j = _contacts[first + s];
                     if (!Alive(j) || IsAwake(_state[j]) && j < i || (_state[j] & GasBit) != 0 || (_state[i] & GasBit) != 0) continue;
-                    float overlap = _h - Vector3.Distance(Position(i), Position(j));
-                    if (overlap > 0) e.Elastic += 0.5 * _pairs[_mx[i] * _used.Count + _mx[j]].ContactK * overlap * overlap;
+                    float overlap = (_anySized ? Reach(_size[i], _size[j]) : _h) - Vector3.Distance(Position(i), Position(j));
+                    if (overlap > 0 && !(_anySized && (Passes(_mx[i], _mx[j], _size[i], _size[j]) || OfOne(i, j)))) e.Elastic += 0.5 * _pairs[_mx[i] * _used.Count + _mx[j]].ContactK * overlap * overlap;
                 }
             }
             return e;
@@ -214,7 +215,7 @@ namespace Artemis.Matter
         {
             _node, _next, _mat, _mx, _state, _body, _uid, _nBonds, _nBonds0, _quiet, _mass, _invMass, _heatCapacity, _soft,
             _detTime, _fuel, _age, _bonds, _chunkAwake, _head, _gridNext, _gridPrev, _bucket, _cell, _contacts, _contactCount,
-            _refX, _refY, _refZ, _cracked,
+            _refX, _refY, _refZ, _cracked, _size,
         };
 
         // Elements of each state array that are meaningful for the current particle count.
@@ -247,7 +248,7 @@ namespace Artemis.Matter
                 Owner = this, Flows = (FlowSlot[])_flows.Clone(), NextFlow = _nextFlow, Arrays = copy, Count = _count, AwakeCount = _awakeCount, NextUid = _nextUid, GasCount = _gasCount,
                 NextJoint = _nextJoint, Time = _time, Steps = _steps, MaxSpeed = _maxSpeed, GasSpeed = _gasSpeed,
                 NextDetonation = _nextDetonation, ListDirty = _listDirty, AnySoft = _anySoft, Free = _free.ToArray(), Fresh = _fresh.ToArray(), Exposed = _exposed.ToArray(),
-                Used = _used.ToArray(), Detonations = detonations, Bodies = bodies, Joints = joints, Ledger = _ledger, Ignored = System.Linq.Enumerable.ToArray(_ignored),
+                Used = _used.ToArray(), Detonations = detonations, Bodies = bodies, Joints = joints, Ledger = _ledger, Ignored = System.Linq.Enumerable.ToArray(_ignored), Marks = _marks.ToArray(),
             };
         }
 
@@ -274,6 +275,9 @@ namespace Artemis.Matter
             _nextDetonation = snapshot.NextDetonation;
             _listDirty = snapshot.ListDirty;
             _anySoft = snapshot.AnySoft;
+            FindSized();
+            _marks.Clear();
+            if (snapshot.Marks != null) _marks.AddRange((MatterMark[])snapshot.Marks);
             _ledger = snapshot.Ledger;
             // The flows are replaced whole, never changed in place: a shallow copy is enough.
             _flows = snapshot.Flows == null ? Array.Empty<FlowSlot>() : (FlowSlot[])((FlowSlot[])snapshot.Flows).Clone();

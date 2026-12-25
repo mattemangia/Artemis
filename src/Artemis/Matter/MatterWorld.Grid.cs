@@ -137,7 +137,7 @@ namespace Artemis.Matter
         }
 
         // Gas reaches two layers deep, so while there is any, everyone keeps a list.
-        private bool Interior(int i) => CloseBonds(i) >= FullBonds && _gasCount == 0 && !(_anySupple && InSoftTissue(i));
+        private bool Interior(int i) => !(_anySized && _size[i] > 0) && CloseBonds(i) >= FullBonds && _gasCount == 0 && !(_anySupple && InSoftTissue(i));
 
         // Jelly shears and squashes so far that its neighbours' neighbours meet, or two bones inside it
         // do, with every bond still whole. Without contacts they would pass into each other and fly

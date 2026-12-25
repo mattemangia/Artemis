@@ -25,8 +25,8 @@ namespace Artemis.Matter
     public sealed partial class MatterWorld
     {
         /// <summary>Version of the byte layout of <see cref="WriteState"/>.</summary>
-        public const int StateVersion = 3;
-        private const int PlainStateVersion = 1, FlowStateVersion = 2;
+        public const int StateVersion = 4;
+        private const int PlainStateVersion = 1, FlowStateVersion = 2, CarriedStateVersion = 3;
 
         /// <summary>Changes when the solver does in a way that gives a saved state another meaning.</summary>
         public const int SolverVersion = 1;
@@ -43,7 +43,7 @@ namespace Artemis.Matter
             w.Write(StateMagic);
             // What a world does not use is not written, so that older versions still read it.
             bool carried = _joints.Exists(j => j.Carried);
-            int version = carried ? StateVersion : _flows.Length > 0 ? FlowStateVersion : PlainStateVersion;
+            int version = _anySized || _marks.Count > 0 ? StateVersion : carried ? CarriedStateVersion : _flows.Length > 0 ? FlowStateVersion : PlainStateVersion;
             w.Write(version);
             w.Write(SolverVersion);
             w.Write(_dim);
@@ -190,9 +190,18 @@ namespace Artemis.Matter
                 w.Write(data.SeenRest); w.Write(data.SeenStiffness);
                 WritePatch(w, data.A);
                 WritePatch(w, data.B);
-                if (carried) { w.Write(data.Carried); Write(w, data.LocalAxis); Write(w, data.SeenAxis); }
+                if (version >= CarriedStateVersion) { w.Write(data.Carried); Write(w, data.LocalAxis); Write(w, data.SeenAxis); }
             }
             if (version >= FlowStateVersion) WriteFlows(w, _flows, _nextFlow);
+            if (version >= StateVersion)
+            {
+                Column(i => Bits(_size[i]));
+                WriteVar(w, _marks.Count);
+                foreach (MatterMark mark in _marks)
+                {
+                    w.Write(mark.Uid); Write(w, mark.Offset); Write(w, mark.Direction); w.Write(mark.Energy); w.Write(mark.Time);
+                }
+            }
             w.Flush();
         }
 
@@ -506,13 +515,22 @@ namespace Artemis.Matter
                 var data = new JointData { Joint = j, SeenRest = r.ReadSingle(), SeenStiffness = r.ReadSingle() };
                 data.A = ReadPatch(r, n, bodyCount);
                 data.B = ReadPatch(r, n, bodyCount);
-                if (version >= StateVersion) { data.Carried = r.ReadBoolean(); data.LocalAxis = ReadVector(r); data.SeenAxis = ReadVector(r); }
+                if (version >= CarriedStateVersion) { data.Carried = r.ReadBoolean(); data.LocalAxis = ReadVector(r); data.SeenAxis = ReadVector(r); }
                 Check(j.BodyA == data.A.Body && j.BodyB == data.B.Body && (data.A.Body >= 0 || data.B.Body >= 0));
                 Check(j.Kind != MatterJointKind.Motor && j.Kind != MatterJointKind.Torsion || data.B.Body >= 0);
                 joints[k] = data;
             }
             s.Joints = joints;
             if (version >= FlowStateVersion) { s.Flows = ReadFlows(r, out int nextFlow); s.NextFlow = nextFlow; }
+            var size = version >= StateVersion ? Column(_ => 0f) : new float[n];
+            for (int i = 0; i < n; i++) Check(size[i] >= 0 && size[i] < _h);
+            var marks = new MatterMark[version >= StateVersion ? ReadCount(r, MarkLimit) : 0];
+            for (int k = 0; k < marks.Length; k++)
+            {
+                marks[k] = new MatterMark { Uid = r.ReadInt32(), Offset = ReadVector(r), Direction = ReadVector(r), Energy = r.ReadSingle(), Time = r.ReadSingle() };
+                Check(marks[k].Energy >= 0 && marks[k].Offset.LengthSquared() < 100 && marks[k].Direction.LengthSquared() < 4);
+            }
+            s.Marks = marks;
 
             var next = (Node[])node.Clone();
             // The order of StateArrays.
@@ -520,7 +538,7 @@ namespace Artemis.Matter
             {
                 node, next, mat, mx, state, body, uid, nBonds, nBonds0, quiet, mass, invMass, heatCapacity, soft,
                 detTime, fuel, age, bonds, chunkAwake, head, gridNext, gridPrev, bucket, cell, contacts, contactCount,
-                refX, refY, refZ, cracked,
+                refX, refY, refZ, cracked, size,
             };
             return s;
         }

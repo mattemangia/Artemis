@@ -130,6 +130,8 @@ namespace Artemis.Matter
             Liquid("glycerine", "Glycerine", "Glicerina", 1260, 4.4f, 1.4f, 0x88E8E8E0, 2430, 0.29f, 500);
 
             // Grains and powders.
+            var cullet = Loose("glass_shards", "Broken glass", "Vetro rotto", MatterCategory.Glass, MatterPhase.Granular, 2500, 70f, 0.5f, 0.2f, 0, 0x889FD8E0, 1700, 840, 1f);
+            cullet.Opacity = 0.55f; cullet.Roughness = 0.05f;
             Loose("ash", "Ash", "Cenere", MatterCategory.Granular, MatterPhase.Granular, 600, 0.005f, 0.6f, 0.02f, 200, 0xFF8A8886, 1700, 800, 0.1f);
             Loose("iron_filings", "Iron filings", "Limatura di ferro", MatterCategory.Granular, MatterPhase.Granular, 4000, 0.5f, 0.7f, 0.2f, 0, 0xFF62625E, 1811, 450, 2f);
             Loose("salt_grains", "Salt", "Sale", MatterCategory.Granular, MatterPhase.Granular, 1300, 0.05f, 0.7f, 0.1f, 0, 0xFFF6F4F2, 1074, 850, 0.3f);
