@@ -3,6 +3,21 @@ using Vector3 = System.Numerics.Vector3;
 
 namespace Artemis.Matter
 {
+    /// <summary>
+    /// Where a small hard thing struck: a spot far smaller than a particle, for the surfaces to show.
+    /// </summary>
+    public struct MatterMark
+    {
+        /// <summary>The particle struck.</summary>
+        public int Uid;
+        /// <summary>The point of contact from the centre of that particle, and the way the blow went, as they were then.</summary>
+        public Vector3 Offset, Direction;
+        /// <summary>Joules of the hardest blow on the spot.</summary>
+        public float Energy;
+        /// <summary>World time of the first blow, seconds.</summary>
+        public float Time;
+    }
+
     // Small things in a world of coarse particles. A particle may have a contact size of its
     // own, smaller than the spacing; 0 means the spacing. Everything else about it is ordinary.
     public sealed partial class MatterWorld
@@ -39,6 +54,41 @@ namespace Artemis.Matter
         // few bonds (a chip, which shows). Glass cracks in its pattern and the particle hit turns
         // into broken glass: the same mass, loose and small, so it falls out and leaves the hole.
         private const float StrikeSpeed = 2f;
+        private const float MarkEnergy = 4f;
+        /// <summary>Joules on a spot that break a rib or a skull.</summary>
+        public const float InjuryEnergy = 60f;
+        private const int MarkLimit = 64;
+        private readonly System.Collections.Generic.List<MatterMark> _marks = new System.Collections.Generic.List<MatterMark>();
+
+        /// <summary>The marks left by small hard things, oldest first.</summary>
+        public System.Collections.Generic.IReadOnlyList<MatterMark> Marks => _marks;
+
+        // One mark to a spot: the particles beside it feel the same blow.
+        private void Mark(int by, int on, float energy)
+        {
+            if (energy < MarkEnergy) return;
+            var way = Velocity(by);
+            way = way.LengthSquared() > 1e-6f ? Vector3.Normalize(way) : Vector3.Normalize(Position(on) - Position(by));
+            var point = Position(by) + way * (0.5f * _size[by]);
+            for (int k = _marks.Count - 1; k >= 0; k--)
+            {
+                MatterMark mark = _marks[k];
+                if (Time - mark.Time > 0.1f) break;
+                if (_body[on] < 0 || !MarkedNear(mark, point)) continue;
+                mark.Energy = Math.Max(mark.Energy, energy);
+                _marks[k] = mark;
+                return;
+            }
+            if (_marks.Count >= MarkLimit) _marks.RemoveAt(0);
+            _marks.Add(new MatterMark { Uid = _uid[on], Offset = point - Position(on), Direction = way, Energy = energy, Time = Time });
+        }
+
+        private bool MarkedNear(in MatterMark mark, Vector3 point)
+        {
+            for (int i = 0; i < _count; i++)
+                if (_uid[i] == mark.Uid) return Vector3.Distance(Position(i) + mark.Offset, point) < 0.6f * _h;
+            return false;
+        }
         private const int ChipBonds = 3;
 
         private static void StrikeEnergies(MatterMaterial m, out float shatters, out float chips)
@@ -55,6 +105,8 @@ namespace Artemis.Matter
                 case MatterCategory.Rock:
                 case MatterCategory.Construction: shatters = 40f * Math.Max(0.25f, strength / 3e6f); break;
                 case MatterCategory.Wood: chips = 20f; break;
+                // Flesh and bone: a few joules bruise (a mark only), a hard blow breaks what is under it.
+                case MatterCategory.Organic: chips = InjuryEnergy; break;
             }
         }
 
@@ -63,17 +115,17 @@ namespace Artemis.Matter
             if (!Alive(on) || !Alive(by) || _size[on] > 0) return;
             int n = _nBonds[on];
             ref MaterialInfo m = ref _info[_mx[on]];
-            // A loose shard that is struck again crumbles too; anything else loose is just pushed.
-            if (n == 0 && !m.Crumbles) return;
             float mass = 0;
             foreach (int i in _bodies[_body[by]].Particles)
                 if (_body[i] == _body[by] && Alive(i)) mass += _mass[i];
             float energy = 0.5f * mass * speed * speed;
+            if (!m.Crumbles) Mark(by, on, energy);
             int take;
             if (energy >= m.Shatters) take = n;
             // One chip to a particle: a second blow on the same spot finds it already marked.
             else if (energy >= m.Chips && CloseBonds(on) == _nBonds0[on]) take = Math.Min(ChipBonds, n);
             else return;
+            if (n == 0 && !m.Crumbles) return;
             bool crumbles = m.Crumbles;
             float cost = m.Shatters;
             // The whole sheet cracks from the blow, as it does when it breaks by stress.
