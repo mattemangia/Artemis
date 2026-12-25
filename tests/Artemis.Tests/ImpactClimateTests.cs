@@ -104,7 +104,7 @@ public class ImpactClimateTests
         Go(jump, 2 * Year, 2 * Year);
         Go(walk, 30 * Day, 2 * Year);
         Go(crawl, 0.6 * Day, 2 * Year);
-        _out.WriteLine($"{jump.Globals.MeanTemperature:F2} {walk.Globals.MeanTemperature:F2} {crawl.Globals.MeanTemperature:F2} K, ice {jump.Globals.IceFraction:F3} {walk.Globals.IceFraction:F3} {crawl.Globals.IceFraction:F3}");
+        _out.WriteLine($"{jump.Globals.MeanTemperature:F4} {walk.Globals.MeanTemperature:F4} {crawl.Globals.MeanTemperature:F4} K, ice {jump.Globals.IceFraction:F3} {walk.Globals.IceFraction:F3} {crawl.Globals.IceFraction:F3}");
         Assert.Equal(jump.Globals.MeanTemperature, walk.Globals.MeanTemperature, 0.5);
         // Steps shorter than a day follow the first weeks more closely.
         Assert.Equal(jump.Globals.MeanTemperature, crawl.Globals.MeanTemperature, 1.5);
@@ -147,6 +147,22 @@ public class ImpactClimateTests
     }
 
     [Fact]
+    public void ASingleBombOnAThinAirChangesNothingItsTwinCanTell()
+    {
+        var (hit, twin) = Pair(() => Mars(96, 48));
+        using var a = hit;
+        using var b = twin;
+        var blast = new SurfaceBlast(100 * 4.184e12, SurfaceBlastHeight.Ground, 4000, 300, 70, 0);
+        hit.ApplyBlast(PlanetSurface.DirectionFromLatLon(0.7, 0.2), blast);
+        for (int month = 0; month < 24; month++)
+        {
+            twin.Shadow(hit);
+            Together(hit, twin, 1);
+        }
+        Assert.InRange(Change("2 years", hit, twin), -0.05, 0.05);
+    }
+
+    [Fact]
     public void AnAirlessWorldOnlyWarmsWhereItWasHit()
     {
         var (hit, twin) = Pair(() => Moon(96, 48));
@@ -168,6 +184,7 @@ public class ImpactClimateTests
         using var b = twin;
         hit.ApplyImpact(Vector3.UnitX, 4e23, 5000, 2700);
         Assert.True(hit.BuriedCarbonDioxide > 0);
+        twin.Shadow(hit);
         Together(hit, twin, 1);
         Assert.InRange(Change("1 month", hit, twin), -15, 3);
         Together(hit, twin, 119);
