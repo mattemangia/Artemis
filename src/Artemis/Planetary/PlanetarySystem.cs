@@ -488,7 +488,8 @@ namespace Artemis.Planetary
                         double t = v2 > 0 ? Math.Max(-dt, Math.Min(0, -Vector3D.Dot(r, v) / v2)) : 0;
                         bool linearPair = a.Primary != b && b.Primary != a;
                         hit = satellitePair || r.MagnitudeSquared < radii * radii ||
-                              (linearPair && (r + v * t).MagnitudeSquared < radii * radii);
+                              (linearPair && (r + v * t).MagnitudeSquared < radii * radii &&
+                               (a.Primary == null || a.Primary != b.Primary || OrbitsMeet(a, b, dt, radii)));
                         if (!hit && IsGiantPair(a, b) && r.MagnitudeSquared < 1.7 * radii * radii && Vector3D.Dot(r, v) < 0
                             && Kepler.Periapsis(G * (a.Mass + b.Mass), r, v) < 0.95 * radii)
                             hit = true;
@@ -507,6 +508,35 @@ namespace Artemis.Planetary
                     break;
                 }
             }
+        }
+
+        // Two moons of one planet move on curves: a straight line over a long step would have Io run into Ganymede.
+        // Walks their orbits back over the step, in parts short enough to be straight.
+        private bool OrbitsMeet(CelestialBody a, CelestialBody b, double dt, double radii)
+        {
+            var p = a.Primary!;
+            Vector3D ra = a.Position - p.Position, va = a.Velocity - p.Velocity, rb = b.Position - p.Position, vb = b.Velocity - p.Velocity;
+            double mua = G * (p.Mass + a.Mass), mub = G * (p.Mass + b.Mass);
+            Kepler.ToShape(mua, ra, va, out double sa, out double ea);
+            Kepler.ToShape(mub, rb, vb, out double sb, out double eb);
+            double part = double.MaxValue;
+            if (sa > 0 && ea < 1 && sb > 0 && eb < 1)
+            {
+                // Orbits whose heights never cross cannot meet.
+                if (sa * (1 - ea) > sb * (1 + eb) + radii || sb * (1 - eb) > sa * (1 + ea) + radii) return false;
+                part = 2 * Math.PI * Math.Sqrt(Math.Min(sa * sa * sa / mua, sb * sb * sb / mub)) / 200;
+            }
+            int parts = (int)Math.Min(2000, Math.Max(1, Math.Ceiling(dt / part)));
+            double h = dt / parts;
+            for (int i = 0; i < parts; i++)
+            {
+                Vector3D r = rb - ra, v = vb - va;
+                double v2 = v.MagnitudeSquared, t = v2 > 0 ? Math.Max(-h, Math.Min(0, -Vector3D.Dot(r, v) / v2)) : 0;
+                if ((r + v * t).MagnitudeSquared < radii * radii) return true;
+                Kepler.Propagate(mua, ref ra, ref va, -h);
+                Kepler.Propagate(mub, ref rb, ref vb, -h);
+            }
+            return false;
         }
 
         // Below this radius collisions are not resolved with particles.
