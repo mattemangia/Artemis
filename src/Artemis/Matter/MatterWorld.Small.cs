@@ -142,11 +142,15 @@ namespace Artemis.Matter
             if (n == 0 && !m.Crumbles) return;
             bool crumbles = m.Crumbles;
             float cost = m.Shatters;
-            // The whole sheet cracks from the blow, as it does when it breaks by stress.
             if (crumbles && take == n)
             {
-                Shatter(on);
-                take = n = _nBonds[on];
+                // The rim of a hole already made only loses what is struck.
+                bool whole = CloseBonds(on) == _nBonds0[on];
+                var way = Velocity(by);
+                MatterVector lost = Slow(_body[by], (float)Math.Sqrt(Math.Max(0f, 1f - cost / energy)));
+                Emit(new MatterEvent { Kind = MatterEventKind.BondBroken, Position = Position(on), Velocity = way, Intensity = 1f, Material = _mat[on] });
+                Smash(on, way, whole ? energy : 0, lost);
+                return;
             }
             var at = Position(by);
             var partners = new (float Distance, int J)[n];
@@ -169,9 +173,133 @@ namespace Artemis.Matter
             CompactBonds(on);
             Wake(on);
             Emit(new MatterEvent { Kind = MatterEventKind.BondBroken, Position = Position(on), Velocity = Velocity(by), Intensity = 1f, Material = _mat[on] });
-            if (take < n || !crumbles) return;
-            MatterVector given = Slow(_body[by], (float)Math.Sqrt(Math.Max(0f, 1f - cost / energy)));
-            Crumble(on, given);
+        }
+
+        // A small thing through a sheet of glass: what is within reach of the blow breaks to
+        // pieces, more of it the harder the blow, with a ragged edge; short cracks run on from
+        // there, and whatever nothing holds any more goes with the rest. The sheet around stays.
+        private void Smash(int on, Vector3 way, float energy, MatterVector momentum)
+        {
+            int material = _mx[on];
+            way = way.LengthSquared() > 1e-6f ? Vector3.Normalize(way) : Vector3.UnitX;
+            Vector3 centre = Position(on);
+            float radius = energy <= 0 ? 0 : _h * Math.Max(1f, Math.Min(3f, (float)Math.Sqrt(energy / 32f)));
+            var u = _dim == 2 ? Vector3.UnitZ : Vector3.Normalize(Vector3.Cross(way, Math.Abs(way.Y) < 0.8f ? Vector3.UnitY : Vector3.UnitX));
+            var v = Vector3.Cross(way, u);
+            var random = new Random(_uid[on]);
+            float phase = (float)(random.NextDouble() * 2 * Math.PI);
+
+            // The sheet around the blow, followed along its bonds, in the order it is found.
+            var near = new System.Collections.Generic.List<int> { on };
+            var seen = new System.Collections.Generic.HashSet<int> { on };
+            for (int k = 0; k < near.Count; k++)
+            {
+                int i = near[k];
+                for (int s = 0; s < _nBonds[i]; s++)
+                {
+                    int j = _bonds[i * _slots + s].J;
+                    if (j >= 0 && _mx[j] == material && Vector3.Distance(Position(j), centre) < 2.5f * radius + _h && seen.Add(j)) near.Add(j);
+                }
+            }
+
+            // Where each lies on the sheet: distance from the blow and angle around it.
+            void Place(int i, out float r, out float angle)
+            {
+                Vector3 d = Position(i) - centre;
+                d -= way * Vector3.Dot(d, way);
+                r = d.Length();
+                angle = (float)Math.Atan2(Vector3.Dot(d, u), Vector3.Dot(d, v));
+            }
+
+            // This part of the sheet counts as cracked: the jolt of losing a piece of it must not
+            // run a crack pattern over all the rest.
+            foreach (int i in near) _cracked[i] = true;
+
+            var gone = new System.Collections.Generic.List<int>();
+            foreach (int i in near)
+            {
+                Place(i, out float r, out float angle);
+                float ragged = radius * (1f + 0.25f * (float)Math.Sin(5 * angle + phase) + 0.15f * (float)Math.Sin(9 * angle - phase));
+                if (i == on || r < ragged) gone.Add(i);
+            }
+
+            // Cracks: the bonds across a few radii, out to twice the hole.
+            int Sector(float angle) => (int)Math.Floor((angle + phase + 0.3f * Math.Sin(3 * angle)) / (2 * Math.PI) * 7 + 14) % 7;
+            foreach (int i in near)
+            {
+                Place(i, out float r, out float angle);
+                if (r > 2f * radius) continue;
+                for (int s = 0; s < _nBonds[i]; s++)
+                {
+                    int j = _bonds[i * _slots + s].J;
+                    if (j < 0 || j < i || _mx[j] != material) continue;
+                    Place(j, out float other, out float there);
+                    if (other > 2f * radius || Sector(angle) == Sector(there)) continue;
+                    _bonds[i * _slots + s--] = _bonds[i * _slots + --_nBonds[i]];
+                    RemoveSlot(j, i);
+                    AddContact(i, j);
+                    AddContact(j, i);
+                    Dirty(i);
+                    Dirty(j);
+                    Wake(i);
+                }
+            }
+
+            var rim = new System.Collections.Generic.List<int>();
+            foreach (int i in gone) Sever(i, rim);
+            foreach (int i in gone) Crumble(i, i == on ? momentum : default);
+
+            // Pieces cut off all around: not one of them reaches the frame or the rest of the sheet.
+            var held = new System.Collections.Generic.HashSet<int>();
+            foreach (int i in near)
+                if (_mx[i] == material) rim.Add(i);
+            var piece = new System.Collections.Generic.List<int>();
+            var taken = new System.Collections.Generic.HashSet<int>();
+            foreach (int seed in rim)
+            {
+                if (_mx[seed] != material || held.Contains(seed) || !Alive(seed)) continue;
+                piece.Clear();
+                piece.Add(seed);
+                taken.Clear();
+                taken.Add(seed);
+                bool holds = false;
+                for (int k = 0; k < piece.Count && !holds; k++)
+                {
+                    int i = piece[k];
+                    holds = (_state[i] & (byte)MatterState.Fixed) != 0 || piece.Count > 12;
+                    for (int s = 0; s < _nBonds[i] && !holds; s++)
+                    {
+                        int j = _bonds[i * _slots + s].J;
+                        if (j < 0) continue;
+                        holds = _mx[j] != material || held.Contains(j);
+                        if (taken.Add(j)) piece.Add(j);
+                    }
+                }
+                if (holds) held.UnionWith(piece);
+                else
+                    foreach (int i in piece)
+                    {
+                        Sever(i, null);
+                        Crumble(i, default);
+                    }
+            }
+        }
+
+        // Breaks every bond of a particle.
+        private void Sever(int i, System.Collections.Generic.List<int>? freed)
+        {
+            for (int s = 0; s < _nBonds[i]; s++)
+            {
+                int j = _bonds[i * _slots + s].J;
+                if (j < 0) continue;
+                RemoveSlot(j, i);
+                Dirty(j);
+                Wake(j);
+                freed?.Add(j);
+            }
+            _nBonds[i] = 0;
+            Dirty(i);
+            Wake(i);
         }
 
         // Broken glass keeps the mass of what it was and takes the momentum the striker lost.

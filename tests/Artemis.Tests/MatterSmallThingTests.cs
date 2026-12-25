@@ -171,7 +171,7 @@ public class MatterSmallThingTests
         int rod = Rod(w, new Vector3(-0.35f, 1, 0), 14);
         Run(w, 0.15f);
         MatterBodyStats s = w.GetBodyStats(rod);
-        Assert.InRange(Shards(w), 1, 12);
+        Assert.InRange(Shards(w), 1, 40);
         Assert.True(s.CenterOfMass.X > 0.2f, $"stopped at {s.CenterOfMass.X}");
         Assert.InRange(s.MeanVelocity.X, 1, 14);
     }
@@ -213,7 +213,7 @@ public class MatterSmallThingTests
         var before = Totals(w);
         Run(w, 0.15f);
         var after = Totals(w);
-        Assert.InRange(Shards(w), 1, 12);
+        Assert.InRange(Shards(w), 1, 40);
         Assert.Equal(before.Mass, after.Mass, 3);
         Assert.InRange(after.X, before.X - 0.05, before.X + 0.05);
         Assert.InRange(after.Y, before.Y - 0.05, before.Y + 0.05);
