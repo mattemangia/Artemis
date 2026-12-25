@@ -536,6 +536,50 @@ namespace Artemis.Matter
                 if (_body[i] == body && (_state[i] & (GasBit | (byte)MatterState.Burning)) == 0) PutToSleep(i);
         }
 
+        /// <summary>
+        /// Wakes a body together with everything that could move because it does: the bodies joined to
+        /// it by joints or ropes and those touching it, and so on from each of those. Fixed matter is
+        /// not followed: it stays where it is.
+        /// </summary>
+        public void WakeConnected(int body)
+        {
+            if (!ValidBody(body)) return;
+            var found = new HashSet<int> { body };
+            var queue = new Queue<int>();
+            queue.Enqueue(body);
+            void Add(int b)
+            {
+                if (ValidBody(b) && found.Add(b)) queue.Enqueue(b);
+            }
+            float reach = _h * (1f + SkinFactor);
+            while (queue.Count > 0)
+            {
+                int b = queue.Dequeue();
+                foreach (JointData j in _joints)
+                {
+                    if (j.Joint.Broken) continue;
+                    if (j.A.Body == b) Add(j.B.Body);
+                    if (j.B.Body == b) Add(j.A.Body);
+                }
+                foreach (int i in _bodies[b].Particles)
+                {
+                    if (_body[i] != b || !Alive(i)) continue;
+                    Wake(i);
+                    int cx = CellOf(_node[i].X), cy = CellOf(_node[i].Y), cz = _dim == 3 ? CellOf(_node[i].Z) : 0;
+                    for (int dz = _dim == 3 ? -1 : 0; dz <= (_dim == 3 ? 1 : 0); dz++)
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                long key = Key(cx + dx, cy + dy, cz + dz);
+                                for (int n = _head[Hash(cx + dx, cy + dy, cz + dz)]; n >= 0; n = _gridNext[n])
+                                    if (_cell[n] == key && _body[n] != b && (_state[n] & (byte)MatterState.Fixed) == 0
+                                        && Vector3.DistanceSquared(Position(i), Position(n)) < reach * reach)
+                                        Add(_body[n]);
+                            }
+                }
+            }
+        }
+
         // Puts small bodies to sleep as a whole, which stops them jittering.
         private void RestBodies()
         {
