@@ -329,6 +329,7 @@ namespace Artemis.Matter
                     if (isGas || otherGas) range = isGas && otherGas ? gasRange : gasSolidRange;
                     else if (p.Cohesion > 0 || p.Viscous > 0) { range = 1.25f * touch; soft2 = true; }
                     if (r2 >= range * range) continue;
+                    if (sized && Passes(mi, mats[j], size[i], size[j])) continue;
 
                     float r = MathF.Sqrt(r2);
                     float ux, uy, uz;

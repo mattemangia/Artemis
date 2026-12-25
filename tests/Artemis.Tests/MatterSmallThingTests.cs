@@ -146,13 +146,56 @@ public class MatterSmallThingTests
         using var w = World(dim);
         w.Settings.Gravity = Vector3.Zero;
         int pane = w.AddBody(new BoxShape(0.24f, 1.3f, 1.3f), MatterMaterials.ById("glass"), new Vector3(0, 1, 0), Quaternion.Identity, Vector3.Zero);
-        int whole = w.GetBodyStats(pane).Count;
         int rod = Rod(w, new Vector3(-0.35f, 1, 0), 14);
         Run(w, 0.15f);
         MatterBodyStats s = w.GetBodyStats(rod);
-        Assert.InRange(whole - w.GetBodyStats(pane).Count, 1, 12);
+        Assert.InRange(Shards(w), 1, 12);
         Assert.True(s.CenterOfMass.X > 0.2f, $"stopped at {s.CenterOfMass.X}");
         Assert.InRange(s.MeanVelocity.X, 1, 14);
+    }
+
+    private static int Shards(MatterWorld w)
+    {
+        int n = 0;
+        for (int i = 0; i < w.Count; i++)
+            if ((w.State[i] & (byte)MatterState.Alive) != 0 && w.Probe(i).Material.Id == "glass_shards") n++;
+        return n;
+    }
+
+    private static (double Mass, double X, double Y, double Z) Totals(MatterWorld w)
+    {
+        double mass = 0, x = 0, y = 0, z = 0;
+        for (int i = 0; i < w.Count; i++)
+        {
+            if ((w.State[i] & (byte)MatterState.Alive) == 0) continue;
+            MatterProbe p = w.Probe(i);
+            mass += p.Mass;
+            x += p.Mass * p.Velocity.X;
+            y += p.Mass * p.Velocity.Y;
+            z += p.Mass * p.Velocity.Z;
+        }
+        return (mass, x, y, z);
+    }
+
+    // Broken glass does not vanish: the same mass goes on, with the momentum the striker lost.
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void BrokenGlassKeepsMassAndMomentum(int dim)
+    {
+        using var w = World(dim);
+        w.Settings.Gravity = Vector3.Zero;
+        w.Settings.AirDensity = 0;
+        w.AddBody(new BoxShape(0.24f, 1.3f, 1.3f), MatterMaterials.ById("glass"), new Vector3(0, 1, 0), Quaternion.Identity, Vector3.Zero);
+        Rod(w, new Vector3(-0.35f, 1.02f, 0.01f), 14);
+        var before = Totals(w);
+        Run(w, 0.15f);
+        var after = Totals(w);
+        Assert.InRange(Shards(w), 1, 12);
+        Assert.Equal(before.Mass, after.Mass, 3);
+        Assert.InRange(after.X, before.X - 0.05, before.X + 0.05);
+        Assert.InRange(after.Y, before.Y - 0.05, before.Y + 0.05);
+        Assert.InRange(after.Z, before.Z - 0.05, before.Z + 0.05);
     }
 
     // Enough particles for more than one thread to work.

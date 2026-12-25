@@ -107,7 +107,7 @@ namespace Artemis.Matter
                     int j = _contacts[first + s];
                     if (!Alive(j) || IsAwake(_state[j]) && j < i || (_state[j] & GasBit) != 0 || (_state[i] & GasBit) != 0) continue;
                     float overlap = (_anySized ? Reach(_size[i], _size[j]) : _h) - Vector3.Distance(Position(i), Position(j));
-                    if (overlap > 0) e.Elastic += 0.5 * _pairs[_mx[i] * _used.Count + _mx[j]].ContactK * overlap * overlap;
+                    if (overlap > 0 && !(_anySized && Passes(_mx[i], _mx[j], _size[i], _size[j]))) e.Elastic += 0.5 * _pairs[_mx[i] * _used.Count + _mx[j]].ContactK * overlap * overlap;
                 }
             }
             return e;

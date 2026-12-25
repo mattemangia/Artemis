@@ -24,18 +24,27 @@ namespace Artemis.Matter
             return touch;
         }
 
+        // Broken glass is finer than a particle can say: it goes between those of standing glass
+        // and out of the way of the small thing that broke it, so both leave the pane.
+        private bool Passes(int a, int b, float sizeA, float sizeB)
+        {
+            bool one = _info[a].Cullet, other = _info[b].Cullet;
+            return one != other && (one ? _info[b].Crumbles || sizeB > 0 : _info[a].Crumbles || sizeA > 0);
+        }
+
         // A small hard thing puts its whole blow on a spot far smaller than a world particle. The
         // lattice cannot show that: its particle is stretched as a whole and by a blow that would
         // crack a real pane it barely moves. So a blow above the energy a material takes on a
         // spot does it directly: what is brittle breaks away from its neighbours, wood loses a
-        // few bonds (a chip, which shows). Glass and ceramic fall to pieces too small for the
-        // particles: theirs goes, leaving the hole, and the striker goes on with what energy is left.
+        // few bonds (a chip, which shows). Glass cracks in its pattern and the particle hit turns
+        // into broken glass: the same mass, loose and small, so it falls out and leaves the hole.
         private const float StrikeSpeed = 2f;
         private const int ChipBonds = 3;
 
         private static void StrikeEnergies(MatterMaterial m, out float shatters, out float chips)
         {
             shatters = chips = float.PositiveInfinity;
+            if (m.Phase == MatterPhase.Granular) return;
             float strength = m.TensileStrength;
             switch (m.Category)
             {
@@ -51,8 +60,8 @@ namespace Artemis.Matter
 
         private void Strike(int by, int on, float speed)
         {
+            if (!Alive(on) || !Alive(by) || _size[on] > 0) return;
             int n = _nBonds[on];
-            if (!Alive(on) || !Alive(by)) return;
             ref MaterialInfo m = ref _info[_mx[on]];
             // A loose shard that is struck again crumbles too; anything else loose is just pushed.
             if (n == 0 && !m.Crumbles) return;
@@ -65,6 +74,14 @@ namespace Artemis.Matter
             // One chip to a particle: a second blow on the same spot finds it already marked.
             else if (energy >= m.Chips && CloseBonds(on) == _nBonds0[on]) take = Math.Min(ChipBonds, n);
             else return;
+            bool crumbles = m.Crumbles;
+            float cost = m.Shatters;
+            // The whole sheet cracks from the blow, as it does when it breaks by stress.
+            if (crumbles && take == n)
+            {
+                Shatter(on);
+                take = n = _nBonds[on];
+            }
             var at = Position(by);
             var partners = new (float Distance, int J)[n];
             for (int s = 0; s < n; s++)
@@ -86,22 +103,43 @@ namespace Artemis.Matter
             CompactBonds(on);
             Wake(on);
             Emit(new MatterEvent { Kind = MatterEventKind.BondBroken, Position = Position(on), Velocity = Velocity(by), Intensity = 1f, Material = _mat[on] });
-            if (take < n || !m.Crumbles) return;
-            Kill(on, ref _ledger.MassErased);
-            Slow(_body[by], (float)Math.Sqrt(Math.Max(0f, 1f - m.Shatters / energy)));
+            if (take < n || !crumbles) return;
+            MatterVector given = Slow(_body[by], (float)Math.Sqrt(Math.Max(0f, 1f - cost / energy)));
+            Crumble(on, given);
+        }
+
+        // Broken glass keeps the mass of what it was and takes the momentum the striker lost.
+        private void Crumble(int i, MatterVector momentum)
+        {
+            int local = Use(MatterMaterials.ById("glass_shards"));
+            _mx[i] = (ushort)local;
+            _mat[i] = (ushort)_used[local];
+            _size[i] = 0.4f * _h;
+            _anySized = true;
+            SetState(i, (byte)(_state[i] & ~(byte)MatterState.Fixed));
+            _invMass[i] = 1f / _mass[i];
+            ref Node node = ref _node[i];
+            node.VX += (float)(momentum.X / _mass[i]);
+            node.VY += (float)(momentum.Y / _mass[i]);
+            if (_dim == 3) node.VZ += (float)(momentum.Z / _mass[i]);
+            Dirty(i);
+            _listDirty = true;
         }
 
         // Scales the velocity of a whole body: the energy that breaking something took from it.
-        private void Slow(int body, float keep)
+        // Returns the momentum the body lost.
+        private MatterVector Slow(int body, float keep)
         {
+            var given = new MatterVector();
             foreach (int i in _bodies[body].Particles)
             {
                 if (_body[i] != body || !Alive(i) || (_state[i] & (byte)MatterState.Fixed) != 0) continue;
                 ref Node n = ref _node[i];
                 double lost = _mass[i] * (keep - 1.0);
-                _ledger.ImpulseDrag.Add(lost * n.VX, lost * n.VY, lost * n.VZ);
+                given.Add(-lost * n.VX, -lost * n.VY, -lost * n.VZ);
                 n.VX *= keep; n.VY *= keep; n.VZ *= keep;
             }
+            return given;
         }
 
         private void FindSized()
