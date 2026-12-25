@@ -23,6 +23,7 @@ namespace Artemis.Matter
             public readonly MatterEvent[] Events = new MatterEvent[8];
             public int EventCount;
             public float MaxSpeed2;
+            public readonly BondSum[] Bonded = new BondSum[ChunkSize];
             public bool Moved;
             public double GX, GY, GZ, BX, BY, BZ, SX, SY, SZ, DX, DY, DZ;
         }
@@ -271,6 +272,24 @@ namespace Artemis.Matter
 #endif
             double gx = 0, gy = 0, gz = 0, bx = 0, by = 0, bz = 0, sx = 0, sy = 0, sz = 0, dx0 = 0, dy0 = 0, dz0 = 0;
 
+            // Bonds first, for the whole chunk: in a tight loop of its own the processor overlaps
+            // the loads of one particle with the arithmetic of the one before.
+            var sums = q.Bonded;
+            for (int i = start; i < end; i++)
+            {
+                ref BondSum b = ref sums[i - start];
+                b = default;
+                int bondCount = _nBonds[i];
+                if (bondCount == 0 || (state[i] & AliveBit) == 0 || (state[i] & SkipBits) != 0) continue;
+                ref Node a = ref node[i];
+                bool moving = a.VX * a.VX + a.VY * a.VY + a.VZ * a.VZ > wake2;
+#if NET7_0_OR_GREATER
+                if (simd) SumBondsWide(i, bondCount, in a, softness[i], moving, anySoft, anySkipped, q, ref b);
+                else
+#endif
+                SumBonds(i, 0, bondCount, in a, softness[i], moving, anySoft, anySkipped, q, ref b);
+            }
+
             for (int i = start; i < end; i++)
             {
                 byte st = state[i];
@@ -292,12 +311,7 @@ namespace Artemis.Matter
                 int count = _nBonds[i];
                 if (count > 0)
                 {
-                    var bonded = new BondSum();
-#if NET7_0_OR_GREATER
-                    if (simd) SumBondsWide(i, count, in a, soft, moving, anySoft, anySkipped, q, ref bonded);
-                    else
-#endif
-                    SumBonds(i, 0, count, in a, soft, moving, anySoft, anySkipped, q, ref bonded);
+                    ref BondSum bonded = ref sums[i - start];
                     fx = bonded.FX; fy = bonded.FY; fz = bonded.FZ;
                     heat = bonded.Heat; conduction = bonded.Conduction;
                     sx += bonded.SX; sy += bonded.SY; sz += bonded.SZ;
