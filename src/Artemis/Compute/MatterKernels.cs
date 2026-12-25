@@ -358,10 +358,15 @@ __kernel void matter_step(__global const Params* P, __global const float4* org,
         if (broken & 1)
             contact(i, ~bonds[k * n + i].x, P, org, pos, vel, prm, pairs, info, meta, ctl, work, wake, impact,
                 strikeOn, strikeSpeed, oa, pa, va, sa, ma, moving, dt, invDt, step, &strikes, &s);
+    /* A particle walled in by its bonds has no contacts until one of them breaks, as on the host. */
     int count = contactCount[i];
-    for (int k = 0; k < count; k++)
-        contact(i, contacts[k * n + i], P, org, pos, vel, prm, pairs, info, meta, ctl, work, wake, impact, strikeOn, strikeSpeed,
-            oa, pa, va, sa, ma, moving, dt, invDt, step, &strikes, &s);
+    if (((__global int*)(work + i))[2] < step)
+        for (int k = 0; k < count; k++)
+        {
+            int j = contacts[k * n + i];
+            if (((__global int*)(work + j))[2] < step) contact(i, j, P, org, pos, vel, prm, pairs, info, meta, ctl, work, wake, impact, strikeOn, strikeSpeed,
+                oa, pa, va, sa, ma, moving, dt, invDt, step, &strikes, &s);
+        }
 
     float dvx = s.fx * invMass * dt, dvy = s.fy * invMass * dt, dvz = s.fz * invMass * dt;
     float dv2 = dvx * dvx + dvy * dvy + dvz * dvz;
@@ -445,6 +450,7 @@ __kernel void matter_step(__global const Params* P, __global const float4* org,
     if (brokeNow)
     {
         work[i].y |= BROKE;
+        if (((__global int*)(work + i))[2] == EVER) ((__global int*)(work + i))[2] = step;
         if (me.w == EVER)
         {
             if (info[mi].flags & SHATTERS) atomic_min(ctl, step);
@@ -468,6 +474,23 @@ __kernel void matter_step(__global const Params* P, __global const float4* org,
         }
         else ((__global int*)(work + i))[0] = 0;
     }
+}
+
+/* The particles that moving joints hold or turn, for the host to work the joints on, and back. */
+__kernel void matter_gather(__global const int* list, __global const float4* pos, __global const float4* vel,
+    __global float4* outPos, __global float4* outVel)
+{
+    int k = get_global_id(0);
+    outPos[k] = pos[list[k]];
+    outVel[k] = vel[list[k]];
+}
+
+__kernel void matter_scatter(__global const int* list, __global const float4* inPos, __global const float4* inVel,
+    __global float4* pos, __global float4* vel)
+{
+    int k = get_global_id(0);
+    pos[list[k]] = inPos[k];
+    vel[list[k]] = inVel[k];
 }
 
 static int bucketOf(int x, int y, int z, int mask)

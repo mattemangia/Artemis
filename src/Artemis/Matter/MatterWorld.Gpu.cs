@@ -13,7 +13,8 @@ namespace Artemis.Matter
     // a batch copies them to the device, runs many substeps there and copies the result back.
     // The device does what every substep does (bonds, contacts, integration, contact lists); it
     // stops a batch at the first substep after which the host has something to do (a particle to
-    // wake, a pane to shatter, a particle to remove), and the host does it with its own code.
+    // wake, a pane to shatter, a particle to remove), and the host does it with its own code. Joints
+    // stay on the host as well: while one moves, the particles it needs come back after every substep.
     public sealed partial class MatterWorld
     {
         private bool _useGpu;
@@ -62,14 +63,6 @@ namespace Artemis.Matter
             if (_gasCount > 0) return "explosion gas";
             if (_flows.Length > 0) return "jets or wind";
             if (_used.Count > 1023) return "too many materials";
-            foreach (JointData data in _joints)
-            {
-                MatterJoint joint = data.Joint;
-                if (joint.Broken) continue;
-                if (PatchAwake(data.A) || PatchAwake(data.B) || joint.Kind == MatterJointKind.Motor && joint.TargetSpeed != 0
-                    || joint.Kind == MatterJointKind.Torsion && (joint.RestAngle != data.SeenRest || joint.Stiffness != data.SeenStiffness))
-                    return "moving joints";
-            }
             for (int i = 0; i < _count; i++)
                 if ((_state[i] & LiquidBit) != 0 && IsAwake(_state[i])) return "moving liquid";
             return null;
@@ -121,7 +114,12 @@ namespace Artemis.Matter
             public Float4[] HOrg = Array.Empty<Float4>(), HPos = Array.Empty<Float4>(), HVel = Array.Empty<Float4>(), HPrm = Array.Empty<Float4>();
             public Float4[] HAcc = Array.Empty<Float4>(), HImpact = Array.Empty<Float4>(), HStrikeSpeed = Array.Empty<Float4>();
             public Int4[] HMeta = Array.Empty<Int4>(), HWork = Array.Empty<Int4>(), HStrikeOn = Array.Empty<Int4>(), HBonds = Array.Empty<Int4>();
-            public int[] HWake = Array.Empty<int>(), Zero = Array.Empty<int>();
+            public int[] HWake = Array.Empty<int>();
+            // Which particles the batch integrates, and those the host's joints need after each substep.
+            public bool[] Integrated = Array.Empty<bool>(), Listed = Array.Empty<bool>();
+            public int[] HList = Array.Empty<int>();
+            public Float4[] HJointPos = Array.Empty<Float4>(), HJointVel = Array.Empty<Float4>();
+            public IntPtr List, JointPos, JointVel;
             public int FlushEvery = 2;
 
             private void Release(ref IntPtr buffer) => Runtime.ReleaseBuffer(ref buffer);
@@ -148,6 +146,9 @@ namespace Artemis.Matter
                     HAcc = new Float4[c * 3]; HImpact = new Float4[c]; HStrikeSpeed = new Float4[c];
                     HMeta = new Int4[c]; HWork = new Int4[c]; HStrikeOn = new Int4[c];
                     HWake = new int[c];
+                    Integrated = new bool[c]; Listed = new bool[c]; HList = new int[c];
+                    HJointPos = new Float4[c]; HJointVel = new Float4[c];
+                    List = Buffer(c * 4L); JointPos = Buffer(c * 16L); JointVel = Buffer(c * 16L);
                     Slots = 0;
                 }
                 if (slots > Slots)
@@ -178,6 +179,7 @@ namespace Artemis.Matter
                 Release(ref Prm); Release(ref Meta); Release(ref Work); Release(ref Ref); Release(ref Acc); Release(ref Impact);
                 Release(ref StrikeOn); Release(ref StrikeSpeed); Release(ref Wake); Release(ref ContactCount); Release(ref Contacts);
                 Release(ref Next); Release(ref Cell); Release(ref Ctl); Release(ref Head); Release(ref Bonds);
+                Release(ref List); Release(ref JointPos); Release(ref JointVel);
                 Capacity = 0; Slots = 0;
             }
 
@@ -280,12 +282,16 @@ namespace Artemis.Matter
             IntPtr step = rt.Kernel("matter_step");
             SetStepArguments(g, step);
             var watch = new System.Diagnostics.Stopwatch();
-            while (done < count && !hostEvents)
+            // Joints are the host's: while any moves, the queue waits after every substep for them.
+            int held = ListJointParticles(g, n);
+            bool jointsDone = false, woke = false;
+            while (done < count && !hostEvents && !woke)
             {
                 if (rebuild) { BuildContacts(g, n, done & 1); GpuRebuilds++; rebuild = false; }
                 // The queue is handed over every few substeps, so that no command buffer keeps the
                 // card for long (the desktop is drawn by the same card).
-                int run = Math.Min(count - done, 32);
+                int run = Math.Min(count - done, held > 0 ? 1 : 32);
+                jointsDone = false;
                 watch.Restart();
                 g.Global[0] = (nuint)n;
                 for (int k = 0; k < run; k++)
@@ -298,6 +304,15 @@ namespace Artemis.Matter
                     rt.SetArg(step, 22, StepLength(dt, left, count, s));
                     rt.Launch(step, g.Global);
                     if ((k + 1) % g.FlushEvery == 0) rt.Flush();
+                }
+                if (held > 0)
+                {
+                    IntPtr gather = rt.Kernel("matter_gather");
+                    bool odd = (done & 1) == 0;   // the buffers substep 'done' wrote
+                    var a = new[] { g.List, odd ? g.PosB : g.PosA, odd ? g.VelB : g.VelA, g.JointPos, g.JointVel };
+                    for (int k = 0; k < a.Length; k++) rt.SetArg(gather, k, a[k]);
+                    g.Global[0] = (nuint)held;
+                    rt.Launch(gather, g.Global);
                 }
                 rt.ReadRange(g.Ctl, g.Control, 0, 4);
                 int halt = Math.Min(g.Control[0], g.Control[1]);
@@ -317,14 +332,87 @@ namespace Artemis.Matter
                         rt.WriteRange(g.Ctl, g.Control, 0, 4);
                     }
                 }
+                // After the last substep of the batch the joints run in Apply, after the host's own work.
+                if (held > 0 && !hostEvents && done < count)
+                {
+                    int awake = _awakeCount;
+                    StepJointsOnDevice(g, held, (done & 1) == 1, StepLength(dt, left, count, done - 1));
+                    jointsDone = true;
+                    woke = _awakeCount != awake;
+                }
             }
 
             double time = 0;
             for (int s = 0; s < done; s++) time += StepLength(dt, left, count, s);
             Download(g, n, slots, done);
-            Apply(g, n, slots, done, StepLength(dt, left, count, done - 1), time);
+            Apply(g, n, slots, done, StepLength(dt, left, count, done - 1), time, jointsDone);
             executed = done;
             simulated = time;
+        }
+
+        // The particles that joints in motion read or push: their patches, and for motors and torsion
+        // springs the whole of the bodies they turn.
+        private int ListJointParticles(GpuState g, int n)
+        {
+            int held = 0;
+            void Add(int i)
+            {
+                if (g.Listed[i] || !g.Integrated[i]) return;
+                g.Listed[i] = true;
+                g.HList[held++] = i;
+            }
+            Array.Clear(g.Listed, 0, n);
+            foreach (JointData data in _joints)
+            {
+                MatterJoint joint = data.Joint;
+                if (joint.Broken) continue;
+                bool drive = joint.Kind == MatterJointKind.Motor || joint.Kind == MatterJointKind.Torsion;
+                if (!PatchAwake(data.A) && !PatchAwake(data.B) && !(joint.Kind == MatterJointKind.Motor && joint.TargetSpeed != 0)
+                    && !(joint.Kind == MatterJointKind.Torsion && (joint.RestAngle != data.SeenRest || joint.Stiffness != data.SeenStiffness)))
+                    continue;
+                foreach (Patch patch in new[] { data.A, data.B })
+                {
+                    foreach (int i in patch.Index) Add(i);
+                    if (drive && patch.Body >= 0)
+                        foreach (int i in _bodies[patch.Body].Particles)
+                            if (_body[i] == patch.Body) Add(i);
+                }
+            }
+            if (held > 0) g.Runtime.WriteRange(g.List, g.HList, 0, held);
+            return held;
+        }
+
+        // The host's joints on what the device wrote for their particles, and the result back.
+        private void StepJointsOnDevice(GpuState g, int held, bool secondBuffer, float dt)
+        {
+            OpenCLRuntime rt = g.Runtime;
+            rt.ReadRange(g.JointPos, g.HJointPos, 0, held);
+            rt.ReadRange(g.JointVel, g.HJointVel, 0, held);
+            for (int k = 0; k < held; k++)
+            {
+                int i = g.HList[k];
+                Float4 p = g.HJointPos[k], v = g.HJointVel[k], o = g.HOrg[i];
+                ref Node node = ref _node[i];
+                node.X = (double)o.X + p.X; node.Y = (double)o.Y + p.Y; node.Z = (double)o.Z + p.Z;
+                node.VX = v.X; node.VY = v.Y; node.VZ = v.Z;
+            }
+            _dt = dt;
+            StepJoints(dt);
+            for (int k = 0; k < held; k++)
+            {
+                int i = g.HList[k];
+                ref Node node = ref _node[i];
+                Float4 o = g.HOrg[i];
+                g.HJointPos[k] = new Float4((float)(node.X - o.X), (float)(node.Y - o.Y), (float)(node.Z - o.Z), g.HJointPos[k].W);
+                g.HJointVel[k] = new Float4(node.VX, node.VY, node.VZ, g.HJointVel[k].W);
+            }
+            rt.WriteRange(g.JointPos, g.HJointPos, 0, held);
+            rt.WriteRange(g.JointVel, g.HJointVel, 0, held);
+            IntPtr scatter = rt.Kernel("matter_scatter");
+            var a = new[] { g.List, g.JointPos, g.JointVel, secondBuffer ? g.PosB : g.PosA, secondBuffer ? g.VelB : g.VelA };
+            for (int n = 0; n < a.Length; n++) rt.SetArg(scatter, n, a[n]);
+            g.Global[0] = (nuint)held;
+            rt.Launch(scatter, g.Global);
         }
 
         // The last substep of a call may be shorter than the others.
@@ -353,11 +441,13 @@ namespace Artemis.Matter
                 g.HPrm[i] = new Float4(_mass[i], _invMass[i], _heatCapacity[i], _anySized ? _size[i] : 0);
                 int bonds = Alive(i) ? _nBonds[i] : 0;
                 g.HMeta[i] = new Int4 { X = bonds, Y = _uid[i], Z = body, W = _cracked[i] ? -1 : Never };
-                g.HWork[i] = new Int4 { X = _quiet[i] };
+                // Z: the substep in which a particle walled in by its bonds was laid bare.
+                g.HWork[i] = new Int4 { X = _quiet[i], Z = Alive(i) && Interior(i) ? Never : -1 };
                 g.HImpact[i] = default;
                 g.HStrikeSpeed[i] = default;
                 g.HStrikeOn[i] = default;
                 g.HWake[i] = 0;
+                g.Integrated[i] = IsAwake(_state[i]);
                 g.HAcc[i] = default; g.HAcc[n + i] = default; g.HAcc[2 * n + i] = default;
                 int first = i * _slots;
                 for (int s = 0; s < bonds; s++)
@@ -476,7 +566,7 @@ namespace Artemis.Matter
         }
 
         // Takes the result of a batch and does what the host does after a substep.
-        private void Apply(GpuState g, int n, int slots, int done, float dt, double time)
+        private void Apply(GpuState g, int n, int slots, int done, float dt, double time, bool jointsDone)
         {
             long before = _steps;
             _dt = dt;
@@ -506,7 +596,7 @@ namespace Artemis.Matter
                 Chunk q = _chunks[c];
                 for (int i = c << ChunkShift; i < end; i++)
                 {
-                    if (!IsAwake(_state[i])) continue;
+                    if (!g.Integrated[i]) continue;
                     Float4 p = g.HPos[i], v = g.HVel[i], o = g.HOrg[i];
                     ref Node node = ref _node[i];
                     node.X = (double)o.X + p.X; node.Y = (double)o.Y + p.Y; node.Z = (double)o.Z + p.Z;
@@ -584,7 +674,7 @@ namespace Artemis.Matter
 
             int slow = (int)(Multiples(before + done - 1, 16) - Multiples(before - 1, 16));
             if (slow > 0) SlowPass(dt * 16 * slow);
-            StepJoints(dt);
+            if (!jointsDone) StepJoints(dt);
             long rests = Multiples(before + done, 32) - Multiples(before, 32);
             for (long k = 0; k < rests; k++) RestBodies();
         }
