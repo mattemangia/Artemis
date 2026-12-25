@@ -25,8 +25,8 @@ namespace Artemis.Matter
     public sealed partial class MatterWorld
     {
         /// <summary>Version of the byte layout of <see cref="WriteState"/>.</summary>
-        public const int StateVersion = 4;
-        private const int PlainStateVersion = 1, FlowStateVersion = 2, CarriedStateVersion = 3;
+        public const int StateVersion = 5;
+        private const int PlainStateVersion = 1, FlowStateVersion = 2, CarriedStateVersion = 3, SizedStateVersion = 4;
 
         /// <summary>Changes when the solver does in a way that gives a saved state another meaning.</summary>
         public const int SolverVersion = 1;
@@ -43,7 +43,7 @@ namespace Artemis.Matter
             w.Write(StateMagic);
             // What a world does not use is not written, so that older versions still read it.
             bool carried = _joints.Exists(j => j.Carried);
-            int version = _anySized || _marks.Count > 0 ? StateVersion : carried ? CarriedStateVersion : _flows.Length > 0 ? FlowStateVersion : PlainStateVersion;
+            int version = _traces.Count > 0 ? StateVersion : _anySized || _marks.Count > 0 ? SizedStateVersion : carried ? CarriedStateVersion : _flows.Length > 0 ? FlowStateVersion : PlainStateVersion;
             w.Write(version);
             w.Write(SolverVersion);
             w.Write(_dim);
@@ -193,7 +193,7 @@ namespace Artemis.Matter
                 if (version >= CarriedStateVersion) { w.Write(data.Carried); Write(w, data.LocalAxis); Write(w, data.SeenAxis); }
             }
             if (version >= FlowStateVersion) WriteFlows(w, _flows, _nextFlow);
-            if (version >= StateVersion)
+            if (version >= SizedStateVersion)
             {
                 Column(i => Bits(_size[i]));
                 WriteVar(w, _marks.Count);
@@ -202,6 +202,7 @@ namespace Artemis.Matter
                     w.Write(mark.Uid); Write(w, mark.Offset); Write(w, mark.Direction); w.Write(mark.Energy); w.Write(mark.Time);
                 }
             }
+            if (version >= StateVersion) WriteTraces(w);
             w.Flush();
         }
 
@@ -522,15 +523,16 @@ namespace Artemis.Matter
             }
             s.Joints = joints;
             if (version >= FlowStateVersion) { s.Flows = ReadFlows(r, out int nextFlow); s.NextFlow = nextFlow; }
-            var size = version >= StateVersion ? Column(_ => 0f) : new float[n];
+            var size = version >= SizedStateVersion ? Column(_ => 0f) : new float[n];
             for (int i = 0; i < n; i++) Check(size[i] >= 0 && size[i] < _h);
-            var marks = new MatterMark[version >= StateVersion ? ReadCount(r, MarkLimit) : 0];
+            var marks = new MatterMark[version >= SizedStateVersion ? ReadCount(r, MarkLimit) : 0];
             for (int k = 0; k < marks.Length; k++)
             {
                 marks[k] = new MatterMark { Uid = r.ReadInt32(), Offset = ReadVector(r), Direction = ReadVector(r), Energy = r.ReadSingle(), Time = r.ReadSingle() };
                 Check(marks[k].Energy >= 0 && marks[k].Offset.LengthSquared() < 100 && marks[k].Direction.LengthSquared() < 4);
             }
             s.Marks = marks;
+            if (version >= StateVersion) s.Traces = ReadTraces(r);
 
             var next = (Node[])node.Clone();
             // The order of StateArrays.

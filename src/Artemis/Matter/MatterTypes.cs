@@ -88,7 +88,7 @@ namespace Artemis.Matter
     }
 
     /// <summary>What happened.</summary>
-    public enum MatterEventKind : byte { BondBroken, Impact, Detonation, Spark }
+    public enum MatterEventKind : byte { BondBroken, Impact, Detonation, Spark, Scrape }
 
     /// <summary>A visual effect cue produced by the solver.</summary>
     public struct MatterEvent

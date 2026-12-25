@@ -21,6 +21,7 @@ namespace Artemis.Matter
             public readonly List<int> Kill = new List<int>(8);
             public readonly List<int> Trigger = new List<int>(8);
             public readonly List<(int By, int On, float Speed)> Strikes = new List<(int, int, float)>();
+            public readonly List<Scrape> Scrapes = new List<Scrape>();   // fast contacts, for their traces
             public readonly MatterEvent[] Events = new MatterEvent[8];
             public int EventCount;
             public float MaxSpeed2;
@@ -141,6 +142,7 @@ namespace Artemis.Matter
                 _viewDirty[c] = true;
                 _anyViewDirty = true;
                 if (q.MaxSpeed2 > max) max = q.MaxSpeed2;
+                if (q.Scrapes.Count > 0) ApplyScrapes(q);
                 if (q.Moved) _listDirty = true;
                 _ledger.ImpulseGravity.Add(q.GX, q.GY, q.GZ);
                 _ledger.ImpulseBounds.Add(q.BX, q.BY, q.BZ);
@@ -395,10 +397,17 @@ namespace Artemis.Matter
                             tx = friction * ex; ty = friction * ey; tz = friction * ez;
                             heat += 0.5f * friction * slide * slide * dt;
                         }
+                        // Fast contacts between two things are followed for the trace they leave (MatterWorld.Scrape.cs).
+                        if (vn * vn + slide * slide > ScrapeSpeed2 && !fluid && !isGas && !otherGas && _body[i] != _body[j]
+                            && (_uid[i] < _uid[j] || (sj & SkipBits) != 0) && q.Scrapes.Count < ScrapeLimit)
+                        {
+                            float work = MathF.Sqrt(tx * tx + ty * ty + tz * tz) * slide * dt;
+                            q.Scrapes.Add(new Scrape(i, j, normal, work, new Vector3(rvx, rvy, rvz)));
+                        }
 
                         if (-vn > 30f && _uid[i] < _uid[j] && q.EventCount < q.Events.Length && ((_uid[i] + _steps) & 7) == 0)
                         {
-                            bool spark = -vn > 150f && _info[mi].Metal && _info[mats[j]].Metal;
+                            bool spark = -vn > 150f && Sparking(MatterMaterials.ByIndex(_mat[i]), MatterMaterials.ByIndex(_mat[j])) != null;
                             q.Events[q.EventCount++] = new MatterEvent
                             {
                                 Kind = spark ? MatterEventKind.Spark : MatterEventKind.Impact,
@@ -504,6 +513,10 @@ namespace Artemis.Matter
                     nz = 0; vz = 0;
                 }
                 bx += mass * (vx - ox); by += mass * (vy - oy); bz += mass * (vz - oz);
+                // Skidding fast on the floor: the work friction took there.
+                if (vy != oy && ox * ox + oz * oz + oy * oy > ScrapeSpeed2 && ny < bmin.Y + h && !isGas && q.Scrapes.Count < ScrapeLimit)
+                    q.Scrapes.Add(new Scrape(i, -1, mass * MathF.Abs(vy - oy) * invDt,
+                        MathF.Max(0f, 0.5f * mass * (ox * ox + oz * oz - vx * vx - vz * vz)), new Vector3(ox, oy, oz)));
 
                 float speed2 = vx * vx + vy * vy + vz * vz;
                 // Rejects NaN and runaway values: the particle is removed, not propagated.

@@ -14,7 +14,7 @@ typedef struct {
     float h, c, gx, gy, gz, wx, wy, wz, gLength, air, maxSpeed, thermalScale, maxDiffusion;
     float minX, minY, minZ, maxX, maxY, maxZ, ground, moved2, invCell;
     int n, maxSlots, maxContacts, materials, dim, fullBonds, solid, allowSleep, sleepSteps, sized, anySoft;
-    int bucketMask, ignored;
+    int bucketMask, ignored, tracing;
 } Params;
 
 typedef struct {
@@ -55,6 +55,9 @@ typedef struct { float restitution, trigger, notch; int flags; } Info;
 #define CHANGED_STRIKES 4
 #define CHANGED_WAKE 8
 
+#define SCRAPE_SPEED2 64.0f
+#define SCRAPE_ROOM 65536
+
 #define SLEEP_SPEED 0.03f
 #define STRIKE_SPEED 2.0f
 #define STRIKES 4
@@ -66,11 +69,25 @@ typedef struct {
 } Sum;
 
 /* The contact of particle i with j, which is not one of its bonds. */
+/* A fast contact, for the trace it leaves (MatterWorld.Scrape.cs). The order of writing is the device's;
+   the host sorts. The batch stops when the room runs short. */
+static void scrape(__global float4* scrapes, volatile __global int* ctl, int step, int i, int j, float force, float work,
+    float vx, float vy, float vz, float4 pi, float4 pj)
+{
+    int k = atomic_inc(ctl + 3);
+    if (k >= SCRAPE_ROOM / 2) atomic_min(ctl, step);
+    if (k >= SCRAPE_ROOM) return;
+    scrapes[4 * k] = (float4)((float)step, (float)i, (float)j, force);
+    scrapes[4 * k + 1] = (float4)(vx, vy, vz, work);
+    scrapes[4 * k + 2] = pi;
+    scrapes[4 * k + 3] = pj;
+}
+
 static void contact(int i, int j, __global const Params* P, __global const float4* org,
     __global const float4* pos, __global const float4* vel, __global const float4* prm,
     __global const Pair* pairs, __global const Info* info, __global const int4* meta,
     volatile __global int* ctl, __global int4* work, volatile __global int* wake,
-    __global float4* impact, __global int4* strikeOn, __global float4* strikeSpeed,
+    __global float4* impact, __global int4* strikeOn, __global float4* strikeSpeed, __global float4* scrapes,
     float4 oa, float4 pa, float4 va, int sa, float4 ma, int moving, float dt, float invDt, int step, int* strikes, Sum* s)
 {
     float4 vb = vel[j];
@@ -141,9 +158,14 @@ static void contact(int i, int j, __global const Params* P, __global const float
         }
 
         int uid = meta[i].y;
+        if (P->tracing && vn * vn + slide * slide > SCRAPE_SPEED2 && !fluid && meta[i].z != meta[j].z
+            && (uid < meta[j].y || (sb & SKIP) != 0))
+            scrape(scrapes, ctl, step, i, j, normal, sqrt(tx * tx + ty * ty + tz * tz) * slide * dt, rvx, rvy, rvz,
+                (float4)(pa.x, pa.y, pa.z, va.x * va.x + va.y * va.y + va.z * va.z),
+                (float4)(pb.x, pb.y, pb.z, vb.x * vb.x + vb.y * vb.y + vb.z * vb.z));
         if (-vn > 30.0f && uid < meta[j].y && ((uid + step) & 7) == 0 && -vn > impact[i].x)
         {
-            int spark = -vn > 150.0f && (fa & METAL) != 0 && (fb & METAL) != 0;
+            int spark = -vn > 150.0f;   /* by which materials, the host decides */
             if (!(impact[i].x > 0)) atomic_or(ctl + 2, CHANGED_IMPACT);
             impact[i] = (float4)(-vn, (float)j, spark ? 1.0f : 0.0f, 0);
         }
@@ -218,7 +240,7 @@ __kernel void matter_step(__global const Params* P, __global const float4* org,
     __global const int* contacts, __global const int* contactCount,
     __global const Pair* pairs, __global const Info* info, __global const float4* ref,
     __global float4* acc, __global float4* impact, __global int4* strikeOn, __global float4* strikeSpeed,
-    volatile __global int* wake, volatile __global int* ctl, int step, float dt)
+    volatile __global int* wake, volatile __global int* ctl, __global float4* scrapes, int step, float dt)
 {
     int i = get_global_id(0);
     int n = P->n;
@@ -367,14 +389,14 @@ __kernel void matter_step(__global const Params* P, __global const float4* org,
     for (int k = 0; broken != 0; k++, broken >>= 1)
         if (broken & 1)
             contact(i, ~bonds[k * n + i].x, P, org, pos, vel, prm, pairs, info, meta, ctl, work, wake, impact,
-                strikeOn, strikeSpeed, oa, pa, va, sa, ma, moving, dt, invDt, step, &strikes, &s);
+                strikeOn, strikeSpeed, scrapes, oa, pa, va, sa, ma, moving, dt, invDt, step, &strikes, &s);
     /* A particle walled in by its bonds has no contacts until one of them breaks, as on the host. */
     int count = contactCount[i];
     if (((__global int*)(work + i))[2] < step)
         for (int k = 0; k < count; k++)
         {
             int j = contacts[k * n + i];
-            if (((__global int*)(work + j))[2] < step) contact(i, j, P, org, pos, vel, prm, pairs, info, meta, ctl, work, wake, impact, strikeOn, strikeSpeed,
+            if (((__global int*)(work + j))[2] < step) contact(i, j, P, org, pos, vel, prm, pairs, info, meta, ctl, work, wake, impact, strikeOn, strikeSpeed, scrapes,
                 oa, pa, va, sa, ma, moving, dt, invDt, step, &strikes, &s);
         }
 
@@ -444,6 +466,10 @@ __kernel void matter_step(__global const Params* P, __global const float4* org,
     }
     if (outside) { work[i].y |= KILL; atomic_min(ctl, step); }
 
+    /* Skidding fast on the floor. */
+    if (P->tracing && vy != oy && ox * ox + oy * oy + oz * oz > SCRAPE_SPEED2 && oa.y + ny < P->minY + h)
+        scrape(scrapes, ctl, step, i, -1, mass * fabs(vy - oy) * invDt, fmax(0.0f, 0.5f * mass * (ox * ox + oz * oz - vx * vx - vz * vz)),
+            ox, oy, oz, (float4)(nx, ny, nz, 0), (float4)(0, 0, 0, 0));
     float bx = mass * (vx - ox), by = mass * (vy - oy), bz = mass * (vz - oz);
     if (bx != 0 || by != 0 || bz != 0) acc[i] += (float4)(bx, by, bz, 0);
     if (s.sx != 0 || s.sy != 0 || s.sz != 0) acc[n + i] += (float4)(s.sx, s.sy, s.sz, 0);
