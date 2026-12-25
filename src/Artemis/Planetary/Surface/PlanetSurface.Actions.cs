@@ -31,7 +31,8 @@ namespace Artemis.Planetary.Surface
             double speed = Math.Min(3e8, Math.Sqrt(2 * energy / mass));
             _impactorMass += mass;
             BuryPolarDryIce();
-            RememberDeepSea();
+            if (energy >= FeltByTheWorld) RememberDeepSea();
+            _lastStrike = Time;
 
             int at = CellIndex(centre);
             bool ocean = _water[at] + _ice[at] > 50;

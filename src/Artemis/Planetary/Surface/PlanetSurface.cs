@@ -357,7 +357,7 @@ namespace Artemis.Planetary.Surface
                 Gas = (double[])_gas.Clone(), Condensed = (double[])_condensed.Clone(), Escaped = (double[])_escaped.Clone(),
                 FluxX = (float[])_qx.Clone(), FluxY = (float[])_qy.Clone(),
                 Craters = _craters.ToArray(), Stars = e.Stars.ToArray(), Globals = _globals, Seed = _seed, VolcanicDrift = _volcanicDrift,
-                Climate = new[] { _veil.Soot, _veil.Sulphate, _buriedCo2, _transientVapour },
+                Climate = new[] { _veil.Soot, _veil.Sulphate, _buriedCo2, _transientVapour, _lastStrike, _held },
                 DeepSea = (float[]?)_deepSea?.Clone(),
                 Scalars = new[]
                 {
@@ -397,9 +397,9 @@ namespace Artemis.Planetary.Surface
             var v = s.Scalars;
             Time = v[0]; RotationAngle = v[1]; _crustCarbon = v[2]; _impactorMass = v[3]; _waterAdded = v[4];
             _gasAdded = v[5]; _outgassed = v[6]; _veil = new AerosolVeil { Dust = v[7] };
-            (_veil.Soot, _veil.Sulphate, _buriedCo2, _transientVapour) =
-                s.Climate is { } c ? (c[0], c[1], c[2], c[3]) : (0, 0, 0, 0);
-            _deepSea = s.DeepSea?.Length == Height ? (float[])s.DeepSea.Clone() : null; _waveTime = v[8]; _magmaPool = v[9]; _geologyTime = v[10];
+            (_veil.Soot, _veil.Sulphate, _buriedCo2, _transientVapour, _lastStrike, _held) =
+                s.Climate is { } c ? (c[0], c[1], c[2], c[3], c[4], c[5]) : (0, 0, 0, 0, -1e30, 0);
+            _deepSea = s.DeepSea?.Length == Height + 1 ? (float[])s.DeepSea.Clone() : null; _waveTime = v[8]; _magmaPool = v[9]; _geologyTime = v[10];
             _volcanoState = v[11]; e.Gravity = v[12]; e.RotationPeriod = v[13]; e.CoreHeatFlux = v[14]; e.TidalHeatFlux = v[15];
             e.EscapeVelocity = v[16]; e.CoreTemperature = v[17]; e.MagneticFieldOverride = v[18]; e.RockAlbedo = v[19];
             e.Obliquity = v[20]; e.OrbitalPeriod = v[21];

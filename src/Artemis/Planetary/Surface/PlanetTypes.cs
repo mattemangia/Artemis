@@ -72,6 +72,12 @@ namespace Artemis.Planetary.Surface
     /// <summary>External and interior forcing, freely editable between steps.</summary>
     public sealed class PlanetEnvironment
     {
+        /// <summary>
+        /// Where the world is on its year, radians: 0 as its spin axis turns towards the first star in the north.
+        /// Lets a long step be walked through the seasons; not a number when unknown.
+        /// </summary>
+        public double SeasonPhase { get; set; } = double.NaN;
+
         /// <summary>Light sources.</summary>
         public List<StarLight> Stars { get; } = new List<StarLight>(4);
 
