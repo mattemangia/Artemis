@@ -20,6 +20,7 @@ namespace Artemis.Matter
         internal MatterLedger Ledger;
         internal long[] Ignored = Array.Empty<long>();
         internal Array Marks = Array.Empty<MatterMark>();
+        internal MatterTrace[] Traces = Array.Empty<MatterTrace>();
         internal Array Flows = null!;
         internal int NextFlow;
     }
@@ -248,7 +249,7 @@ namespace Artemis.Matter
                 Owner = this, Flows = (FlowSlot[])_flows.Clone(), NextFlow = _nextFlow, Arrays = copy, Count = _count, AwakeCount = _awakeCount, NextUid = _nextUid, GasCount = _gasCount,
                 NextJoint = _nextJoint, Time = _time, Steps = _steps, MaxSpeed = _maxSpeed, GasSpeed = _gasSpeed,
                 NextDetonation = _nextDetonation, ListDirty = _listDirty, AnySoft = _anySoft, Free = _free.ToArray(), Fresh = _fresh.ToArray(), Exposed = _exposed.ToArray(),
-                Used = _used.ToArray(), Detonations = detonations, Bodies = bodies, Joints = joints, Ledger = _ledger, Ignored = System.Linq.Enumerable.ToArray(_ignored), Marks = _marks.ToArray(),
+                Used = _used.ToArray(), Detonations = detonations, Bodies = bodies, Joints = joints, Ledger = _ledger, Ignored = System.Linq.Enumerable.ToArray(_ignored), Marks = _marks.ToArray(), Traces = _traces.ToArray(),
             };
         }
 
@@ -278,6 +279,9 @@ namespace Artemis.Matter
             FindSized();
             _marks.Clear();
             if (snapshot.Marks != null) _marks.AddRange((MatterMark[])snapshot.Marks);
+            _traces.Clear();
+            _traces.AddRange(snapshot.Traces);
+            _traceVersion++;
             _ledger = snapshot.Ledger;
             // The flows are replaced whole, never changed in place: a shallow copy is enough.
             _flows = snapshot.Flows == null ? Array.Empty<FlowSlot>() : (FlowSlot[])((FlowSlot[])snapshot.Flows).Clone();
