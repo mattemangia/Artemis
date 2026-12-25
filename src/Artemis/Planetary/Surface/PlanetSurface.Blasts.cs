@@ -32,7 +32,7 @@ namespace Artemis.Planetary.Surface
             bool high = blast.Height == SurfaceBlastHeight.High, ground = blast.Height == SurfaceBlastHeight.Ground;
             bool air = _globals.SurfacePressure > 100;
             BuryPolarDryIce();
-            RememberDeepSea();
+            if (energy >= FeltByTheWorld) RememberDeepSea();
             _lastStrike = Time;
             int at = CellIndex(centre);
             bool sea = _water[at] > 200;

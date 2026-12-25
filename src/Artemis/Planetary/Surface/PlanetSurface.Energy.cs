@@ -148,7 +148,7 @@ namespace Artemis.Planetary.Surface
 
         private bool Struck => FineSteps || _veil.Total > 0.01 || _deepSea != null;
 
-        /// <summary>Walk long steps in short parts even with a clear sky (the unstruck twin of a struck world).</summary>
+        /// <summary>Walks long steps in short parts even with a clear sky: set on a struck world and its twin by <see cref="Shadow"/>.</summary>
         public bool FineSteps { get; set; }
 
         private const double FinePart = 5 * 86400.0;

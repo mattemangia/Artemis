@@ -21,6 +21,20 @@ namespace Artemis.Planetary.Surface
             _deepSea != null && depth > 200 && _deepSea[row] - SeasonSwing > theta
                 ? DeepExchange * (_deepSea[row] - SeasonSwing - theta) : 0;
 
+        // Less than this (2 Gt of TNT) stirs no ocean and throws no frost around the globe.
+        private const double FeltByTheWorld = 1e19;
+
+        /// <summary>
+        /// Treats this world as one that has been struck by nothing: the unstruck twin of a struck world follows the
+        /// same rules and the same parts of time, so that the difference of the two is only what the blows did.
+        /// </summary>
+        public void Shadow(PlanetSurface struck)
+        {
+            FineSteps = struck.FineSteps = true;
+            _lastStrike = struck._lastStrike;
+            if (struck._deepSea != null) RememberDeepSea();
+        }
+
         // Remembers the deep sea before a blow, or as a veil comes over a clear sky. What it holds is not endless: it
         // runs down over some twenty years of giving heat, and is forgotten after forty of clear sky.
         private void RememberDeepSea()
