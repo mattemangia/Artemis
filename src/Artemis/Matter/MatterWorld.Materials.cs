@@ -32,6 +32,8 @@ namespace Artemis.Matter
             public float Melting, Ignition, Trigger, DetonationVelocity, Energy; // Energy: J per particle
             public float Rate, SofteningExponent, SpawnTemperature, TensileStress;
             public float Combustion, BurnTime, BurnTemperature, AshFraction;
+            public float Shatters, Chips;     // energy of a small hard thing that does it, J
+            public bool Hard;
             public bool Bonded, Liquid, Explosive, Brittle, Metal, Tissue, Supple, Splinters;
         }
 
@@ -138,6 +140,8 @@ namespace Artemis.Matter
                 d.Metal = m.Category == MatterCategory.Metal;
                 d.Tissue = m.Category == MatterCategory.Organic;
                 d.Supple = d.Bonded && m.YoungsModulus < 7e6f;
+                d.Hard = d.Metal || m.Category == MatterCategory.Rock || m.Category == MatterCategory.Ceramic;
+                StrikeEnergies(m, out d.Shatters, out d.Chips);
                 _anySupple |= d.Supple;
             }
 

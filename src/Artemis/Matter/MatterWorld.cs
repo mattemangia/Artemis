@@ -101,6 +101,7 @@ namespace Artemis.Matter
             _mx = new ushort[_capacity];
             _state = new byte[_capacity];
             _cracked = new bool[_capacity];
+            _size = new float[_capacity];
             _body = new int[_capacity];
             _uid = new int[_capacity];
             _nBonds = new int[_capacity];

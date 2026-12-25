@@ -20,6 +20,7 @@ namespace Artemis.Matter
             public readonly List<int> Sleep = new List<int>(64);
             public readonly List<int> Kill = new List<int>(8);
             public readonly List<int> Trigger = new List<int>(8);
+            public readonly List<(int By, int On, float Speed)> Strikes = new List<(int, int, float)>();
             public readonly MatterEvent[] Events = new MatterEvent[8];
             public int EventCount;
             public float MaxSpeed2;
@@ -140,6 +141,9 @@ namespace Artemis.Matter
                 for (int k = 0; k < q.EventCount; k++) Emit(q.Events[k]);
                 foreach (int i in q.Broken) CompactBonds(i);
             }
+            if (_anySized)
+                for (int a = 0; a < _activeCount; a++)
+                    foreach (var (by, on, speed) in _chunks[_activeChunks[a]].Strikes) Strike(by, on, speed);
             // Only once every broken slot is gone, so that the pattern sees clean bonds.
             foreach (int i in _shatter) Shatter(i);
             _shatter.Clear();
@@ -228,7 +232,7 @@ namespace Artemis.Matter
         {
             int index = _activeChunks[activeIndex];
             Chunk q = _chunks[index];
-            q.Broken.Clear(); q.Wake.Clear(); q.Sleep.Clear(); q.Kill.Clear(); q.Trigger.Clear();
+            q.Broken.Clear(); q.Wake.Clear(); q.Sleep.Clear(); q.Kill.Clear(); q.Trigger.Clear(); q.Strikes.Clear();
             q.EventCount = 0;
             q.Moved = false;
             int start = index << ChunkShift;
@@ -264,6 +268,8 @@ namespace Artemis.Matter
             float gasRange = _gasRange * h, gasSolidRange = GasSolidRange * h;
 
             bool anySoft = _anySoft;
+            bool sized = _anySized;
+            var size = _size;
             bool anySkipped = _count - _free.Count != _awakeCount;
             float maxSpeed2 = 0;
 #if NET7_0_OR_GREATER
@@ -317,10 +323,11 @@ namespace Artemis.Matter
                     bool otherGas = (sj & GasBit) != 0;
                     ref Pair p = ref At(pairs, row + mats[j]);
                     bool fluid = ((st | sj) & LiquidBit) != 0;
-                    float range = h;
+                    float touch = sized ? Reach(size[i], size[j]) : h;
+                    float range = touch;
                     bool soft2 = false;
                     if (isGas || otherGas) range = isGas && otherGas ? gasRange : gasSolidRange;
-                    else if (p.Cohesion > 0 || p.Viscous > 0) { range = 1.25f * h; soft2 = true; }
+                    else if (p.Cohesion > 0 || p.Viscous > 0) { range = 1.25f * touch; soft2 = true; }
                     if (r2 >= range * range) continue;
 
                     float r = MathF.Sqrt(r2);
@@ -340,11 +347,14 @@ namespace Artemis.Matter
                         if (isGas) gasDelta -= (otherGas ? 0.5f : 1f) * gasForce * vn * dt;
                     }
 
-                    float overlap = h - r;
+                    float overlap = touch - r;
                     if (overlap > 0 && !(isGas && otherGas))
                     {
-                        float x = overlap / h;
+                        float x = overlap / touch;
                         float k = p.ContactK * MathF.Min(4f, 1f + 6f * x * x);
+                        // A small thing has soft springs for its little weight and a short way to go: its
+                        // contacts grow much firmer with depth, well within what the time step takes.
+                        if (sized && (size[i] > 0 || size[j] > 0)) k = p.ContactK * MathF.Min(12f, 1f + 30f * x * x);
                         // Faster than the wave speed: stiffen so that nothing tunnels through.
                         if (-vn > _c) k *= MathF.Min(64f, vn * vn / (_c * _c));
                         float normal = k * overlap - p.ContactDamp * vn;
@@ -373,6 +383,8 @@ namespace Artemis.Matter
                                 Velocity = new Vector3(a.VX, a.VY, a.VZ), Intensity = -vn, Material = _mat[i],
                             };
                         }
+                        if (sized && -vn > StrikeSpeed && size[i] > 0 && size[j] == 0 && _info[mi].Hard && _nBonds[j] > 0)
+                            q.Strikes.Add((i, j, -vn));
                         float trigger = _info[mi].Trigger;
                         if (trigger > 0 && !isGas && -vn > trigger && _detTime[i] == float.MaxValue) q.Trigger.Add(i);
                         touching = true;
@@ -417,6 +429,9 @@ namespace Artemis.Matter
                 // Air drag on exposed particles; gas also mixes with the air.
                 float airHeat = 0, airHeating = 0, burner = 0;
                 float exposed = count >= fullBonds || !(air > 0) ? 0f : 1f - count / (float)fullBonds;
+                // A particle of its own size has its own face to the air, and is never walled in.
+                float face = h;
+                if (sized && size[i] > 0) { face = size[i]; exposed = air > 0 ? 1f : 0f; }
                 if (isGas || exposed > 0)
                 {
                     float wx = vx - wind.X, wy = vy - wind.Y, wz = vz - wind.Z;
@@ -427,7 +442,7 @@ namespace Artemis.Matter
                         wx -= stream.X; wy -= stream.Y; wz -= _dim == 3 ? stream.Z : 0;
                     }
                     float speed = MathF.Sqrt(wx * wx + wy * wy + wz * wz);
-                    float rate = 0.25f * air * h * h * exposed * invMass * speed;
+                    float rate = 0.25f * air * face * face * exposed * invMass * speed;
                     if (isGas) rate += speed / (60f * h);
                     rate = rate * boost + grip;
                     float lose = rate * dt / (1f + rate * dt);
@@ -445,15 +460,16 @@ namespace Artemis.Matter
                 double nx = a.X + vx * dt, ny = a.Y + vy * dt, nz = a.Z + vz * dt;
 
                 float ox = vx, oy = vy, oz = vz;
+                float margin = sized && size[i] > 0 ? 0.5f * size[i] : half;
                 bool outside = false;
-                if (ny < bmin.Y + half) Boundary((solid & MatterBounds.MinY) != 0, bmin.Y, bmin.Y + half, 1f, ref ny, ref vy, ref vx, ref vz, mu, mi, a.VY, ref outside);
-                else if (ny > bmax.Y - half) Boundary((solid & MatterBounds.MaxY) != 0, bmax.Y, bmax.Y - half, -1f, ref ny, ref vy, ref vx, ref vz, mu, mi, a.VY, ref outside);
-                if (nx < bmin.X + half) Boundary((solid & MatterBounds.MinX) != 0, bmin.X, bmin.X + half, 1f, ref nx, ref vx, ref vy, ref vz, mu, mi, a.VX, ref outside);
-                else if (nx > bmax.X - half) Boundary((solid & MatterBounds.MaxX) != 0, bmax.X, bmax.X - half, -1f, ref nx, ref vx, ref vy, ref vz, mu, mi, a.VX, ref outside);
+                if (ny < bmin.Y + margin) Boundary((solid & MatterBounds.MinY) != 0, bmin.Y, bmin.Y + margin, 1f, ref ny, ref vy, ref vx, ref vz, mu, mi, a.VY, ref outside);
+                else if (ny > bmax.Y - margin) Boundary((solid & MatterBounds.MaxY) != 0, bmax.Y, bmax.Y - margin, -1f, ref ny, ref vy, ref vx, ref vz, mu, mi, a.VY, ref outside);
+                if (nx < bmin.X + margin) Boundary((solid & MatterBounds.MinX) != 0, bmin.X, bmin.X + margin, 1f, ref nx, ref vx, ref vy, ref vz, mu, mi, a.VX, ref outside);
+                else if (nx > bmax.X - margin) Boundary((solid & MatterBounds.MaxX) != 0, bmax.X, bmax.X - margin, -1f, ref nx, ref vx, ref vy, ref vz, mu, mi, a.VX, ref outside);
                 if (_dim == 3)
                 {
-                    if (nz < bmin.Z + half) Boundary((solid & MatterBounds.MinZ) != 0, bmin.Z, bmin.Z + half, 1f, ref nz, ref vz, ref vx, ref vy, mu, mi, a.VZ, ref outside);
-                    else if (nz > bmax.Z - half) Boundary((solid & MatterBounds.MaxZ) != 0, bmax.Z, bmax.Z - half, -1f, ref nz, ref vz, ref vx, ref vy, mu, mi, a.VZ, ref outside);
+                    if (nz < bmin.Z + margin) Boundary((solid & MatterBounds.MinZ) != 0, bmin.Z, bmin.Z + margin, 1f, ref nz, ref vz, ref vx, ref vy, mu, mi, a.VZ, ref outside);
+                    else if (nz > bmax.Z - margin) Boundary((solid & MatterBounds.MaxZ) != 0, bmax.Z, bmax.Z - margin, -1f, ref nz, ref vz, ref vx, ref vy, mu, mi, a.VZ, ref outside);
                 }
                 else
                 {

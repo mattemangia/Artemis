@@ -106,7 +106,7 @@ namespace Artemis.Matter
                 {
                     int j = _contacts[first + s];
                     if (!Alive(j) || IsAwake(_state[j]) && j < i || (_state[j] & GasBit) != 0 || (_state[i] & GasBit) != 0) continue;
-                    float overlap = _h - Vector3.Distance(Position(i), Position(j));
+                    float overlap = (_anySized ? Reach(_size[i], _size[j]) : _h) - Vector3.Distance(Position(i), Position(j));
                     if (overlap > 0) e.Elastic += 0.5 * _pairs[_mx[i] * _used.Count + _mx[j]].ContactK * overlap * overlap;
                 }
             }
@@ -214,7 +214,7 @@ namespace Artemis.Matter
         {
             _node, _next, _mat, _mx, _state, _body, _uid, _nBonds, _nBonds0, _quiet, _mass, _invMass, _heatCapacity, _soft,
             _detTime, _fuel, _age, _bonds, _chunkAwake, _head, _gridNext, _gridPrev, _bucket, _cell, _contacts, _contactCount,
-            _refX, _refY, _refZ, _cracked,
+            _refX, _refY, _refZ, _cracked, _size,
         };
 
         // Elements of each state array that are meaningful for the current particle count.
@@ -274,6 +274,7 @@ namespace Artemis.Matter
             _nextDetonation = snapshot.NextDetonation;
             _listDirty = snapshot.ListDirty;
             _anySoft = snapshot.AnySoft;
+            FindSized();
             _ledger = snapshot.Ledger;
             // The flows are replaced whole, never changed in place: a shallow copy is enough.
             _flows = snapshot.Flows == null ? Array.Empty<FlowSlot>() : (FlowSlot[])((FlowSlot[])snapshot.Flows).Clone();

@@ -284,9 +284,12 @@ namespace Artemis.Matter
         /// <paramref name="max"/> (their centres) inside the solid bounds; zero when they are
         /// already clear. Apply it to a whole object, all its bodies and joints together.
         /// </summary>
-        public Vector3 InsideBounds(Vector3 min, Vector3 max)
+        public Vector3 InsideBounds(Vector3 min, Vector3 max) => InsideBounds(min, max, _h);
+
+        /// <summary>The same for particles of another size, see <see cref="AddCluster"/>.</summary>
+        public Vector3 InsideBounds(Vector3 min, Vector3 max, float size)
         {
-            float half = 0.5f * _h, slack = 1e-3f * _h;
+            float half = 0.5f * (size > 0 && size < _h ? size : _h), slack = 1e-3f * _h;
             var bmin = Settings.BoundsMin;
             var bmax = Settings.BoundsMax;
             var solid = Settings.SolidBounds;
@@ -346,6 +349,7 @@ namespace Artemis.Matter
             _nBonds[i] = _nBonds0[i] = 0;
             _quiet[i] = 0;
             _cracked[i] = false;
+            _size[i] = 0;
             _contactCount[i] = 0;
             _mass[i] = m.Mass;
             _invMass[i] = 1f / m.Mass;

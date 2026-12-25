@@ -150,7 +150,8 @@ namespace Artemis.Matter
                         float exposed = Math.Max(0f, 1f - CloseBonds(i) / (_dim == 2 ? 6f : 12f));
                         if (exposed > 0)
                         {
-                            float radiation = 5.67e-8f * (float)(Math.Pow(Math.Min(t, 6000f), 4) - Math.Pow(ambient, 4)) * _h * _h * exposed;
+                            float face = _anySized && _size[i] > 0 ? _size[i] : _h;
+                            float radiation = 5.67e-8f * (float)(Math.Pow(Math.Min(t, 6000f), 4) - Math.Pow(ambient, 4)) * face * face * exposed;
                             float change = radiation * dt * rate / _heatCapacity[i] + (t - ambient) * cooling * exposed;
                             if (Math.Abs(change) > Math.Abs(t - ambient)) change = t - ambient;
                             t -= change;
