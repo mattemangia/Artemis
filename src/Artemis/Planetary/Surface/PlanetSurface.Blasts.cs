@@ -33,6 +33,7 @@ namespace Artemis.Planetary.Surface
             bool air = _globals.SurfacePressure > 100;
             BuryPolarDryIce();
             RememberDeepSea();
+            _lastStrike = Time;
             int at = CellIndex(centre);
             bool sea = _water[at] > 200;
 

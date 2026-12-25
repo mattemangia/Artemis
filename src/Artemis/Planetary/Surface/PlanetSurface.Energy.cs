@@ -98,20 +98,73 @@ namespace Artemis.Planetary.Surface
         {
             if (!(dt > 0)) return;
             dt = Math.Min(dt, 1e11);
-            // Under a veil a long step is cut into months, or a passing winter would be applied to all of it.
-            const double month = 30 * 86400.0;
-            // The parts keep the sunlight of the whole step: a step of years must not stop in one season.
-            _wholeStep = dt;
-            for (int i = 0; i < 240 && dt > 1.5 * month && _veil.Total > 0.01; i++)
+            if (!Struck)
             {
-                Advance(month);
-                dt -= month;
+                Advance(dt);
+                return;
             }
-            Advance(dt);
-            _wholeStep = 0;
+            // A struck world is walked in parts of exactly the same length, each under the sun of its own date, so that
+            // its winter does not depend on how fast time runs: a day at a time while the blows play out, then a few
+            // days. Shorter steps are gathered until a part is full, except while waves or lava move and when time
+            // creeps, where they are taken as they come.
+            double end = Time + dt;
+            _wholeStep = double.IsNaN(Environment.SeasonPhase) ? dt : 0;
+            if (dt < Creeping || _waveTime > 0 || ImpactHeatSpreading)
+            {
+                int n = (int)Math.Min(400, Math.Ceiling(dt / EarlyPart - 1e-9));
+                for (int i = 0; i < n && (_waveTime > 0 || ImpactHeatSpreading || dt < Creeping); i++)
+                {
+                    double piece = dt / n;
+                    _behind = Math.Max(0, end - Time - piece);
+                    Advance(piece);
+                }
+                // What is left of a long step once the sea and the lava are still goes on below.
+                dt = end - Time;
+                if (!(dt > 1)) { _behind = _wholeStep = 0; return; }
+            }
+            double total = _held + dt;
+            double early = Math.Max(0, _lastStrike + Settling - (end - total));
+            int first = (int)Math.Floor(Math.Min(early, total) / EarlyPart + 1e-6);
+            double after = total - first * EarlyPart;
+            // Beyond a dozen years in one step the parts grow longer.
+            double part = Math.Max(FinePart, after / 900);
+            int rest = after >= early - first * EarlyPart ? (int)Math.Floor(after / part + 1e-6) : 0;
+            _held = Math.Max(0, after - rest * part);
+            double done = 0;
+            for (int i = 0; i < first + rest; i++)
+            {
+                double piece = i < first ? EarlyPart : part;
+                done += piece;
+                _behind = Math.Max(0, total - done);
+                Advance(piece);
+            }
+            _behind = _wholeStep = 0;
         }
 
-        private double _wholeStep;
+        // Days after a blow that are followed a day at a time, and the step below which nothing of the climate can be
+        // seen to move.
+        private const double Settling = 60 * 86400.0, EarlyPart = 86400.0, Creeping = 3600;
+        private double _held, _lastStrike = -1e30;
+
+        private bool Struck => FineSteps || _veil.Total > 0.01 || _deepSea != null;
+
+        /// <summary>Walk long steps in short parts even with a clear sky (the unstruck twin of a struck world).</summary>
+        public bool FineSteps { get; set; }
+
+        private const double FinePart = 5 * 86400.0;
+        // How long before the given sun the part being worked out ends, s; and the whole step when dates are unknown.
+        private double _behind, _wholeStep;
+
+        // The first star where it stood _behind seconds ago.
+        private Vector3 SunThen(Vector3 now, PlanetEnvironment e)
+        {
+            double orbit = e.OrbitalPeriod;
+            if (!(_behind > 0) || !(orbit > 0) || double.IsNaN(e.SeasonPhase) || double.IsInfinity(orbit)) return now;
+            double y = Math.Sin(e.Obliquity) * Math.Sin(e.SeasonPhase - 2 * Math.PI * ((_behind / orbit) % 1.0));
+            double flat = Math.Sqrt(now.X * now.X + now.Z * now.Z), want = Math.Sqrt(Math.Max(0, 1 - y * y));
+            return flat > 1e-6 ? new Vector3((float)(now.X * want / flat), (float)y, (float)(now.Z * want / flat))
+                : new Vector3((float)want, (float)y, 0);
+        }
 
         private void Advance(double dt)
         {
@@ -178,11 +231,13 @@ namespace Artemis.Planetary.Surface
 
             // Thermal inertia of dry regolith, rising with pore gas and moisture.
             double inertia = 250 + 1600 * _pressure / (_pressure + 3e4);
-            double timescale = Math.Max(Math.Min(absPeriod, 3.15e7), Math.Min(dt, 3.15e7));
+            // Heat capacities follow the length of the step, so a struck world is given those of its longest part.
+            double slow = Struck && _dayAverage ? Math.Max(dt, FinePart) : dt;
+            double timescale = Math.Max(Math.Min(absPeriod, 3.15e7), Math.Min(slow, 3.15e7));
             _landInertiaCap = inertia * Math.Sqrt(timescale / (2 * Math.PI));
             double column = _pressure / _gravity;
             // A deep atmosphere (Titan, Venus) warms and cools as a whole however short the step, as in HeatTarget.
-            _atmosCapacity = 1000 * Math.Max(column * (0.1 + 0.9 * Math.Min(1, dt / 2.6e6)), column - 1.5e4);
+            _atmosCapacity = 1000 * Math.Max(column * (0.1 + 0.9 * Math.Min(1, slow / 2.6e6)), column - 1.5e4);
 
             double rot = spinning ? Math.Max(0.5, Math.Min(4, Math.Sqrt(absPeriod / 86400))) : 4;
             _diffusion = Math.Min(200, 0.55 * Math.Pow(_pressure / 101325, 0.8) * rot);
@@ -216,6 +271,7 @@ namespace Artemis.Planetary.Surface
             {
                 var star = e.Stars[s];
                 var d = Normalize(star.Direction);
+                if (s == 0) d = SunThen(d, e);
                 // Inertial to body-fixed: longitude decreases by the spin angle.
                 _starDir[s] = new Vector3((float)(d.X * cr - d.Z * sr), d.Y, (float)(d.X * sr + d.Z * cr));
                 _starFlux[s] = Finite(star.Irradiance, 0, 1e12);

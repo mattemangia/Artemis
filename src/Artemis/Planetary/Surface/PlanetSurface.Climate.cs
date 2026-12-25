@@ -13,18 +13,20 @@ namespace Artemis.Planetary.Surface
         // What the zones of the deep sea were like before the veil came, K: under a colder sky the water there turns
         // over and gives its heat up, which is why even Chicxulub did not freeze the oceans (Brugger et al. 2017).
         private float[]? _deepSea;
-        private const double DeepExchange = 3; // W/m²/K
+        private const double DeepExchange = 3, SeasonSwing = 4; // W/m²/K, K
 
-        // Heat from below into a cell with deep water that is colder than its zone was before, W/m².
+        // Heat from below into a cell with deep water that is colder than its zone was before, W/m². A few degrees
+        // are the ordinary swing of the seasons and draw nothing.
         private double DeepHeat(int row, double depth, double theta) =>
-            _deepSea != null && depth > 200 && _deepSea[row] > theta ? DeepExchange * (_deepSea[row] - theta) : 0;
+            _deepSea != null && depth > 200 && _deepSea[row] - SeasonSwing > theta
+                ? DeepExchange * (_deepSea[row] - SeasonSwing - theta) : 0;
 
-        // Remembers the deep sea before a blow, or as a veil comes over a clear sky, and forgets it once the world is
-        // itself again. What it holds is not endless: it runs down over some twenty years of giving heat.
+        // Remembers the deep sea before a blow, or as a veil comes over a clear sky. What it holds is not endless: it
+        // runs down over some twenty years of giving heat, and is forgotten after forty of clear sky.
         private void RememberDeepSea()
         {
             if (_deepSea != null) return;
-            var zones = new float[Height];
+            var zones = new float[Height + 1]; // the last one: seconds since the sky cleared
             for (int j = 0; j < Height; j++) zones[j] = (float)ZoneMean(j);
             _deepSea = zones;
         }
@@ -43,15 +45,14 @@ namespace Artemis.Planetary.Surface
                 if (_veil.Total > 0.01) RememberDeepSea();
                 return;
             }
-            double behind = 0, spent = 1 - Math.Exp(-dt / (20 * 3.156e7));
+            double spent = 1 - Math.Exp(-dt / (20 * 3.156e7));
             for (int j = 0; j < Height; j++)
             {
-                double gap = _deepSea[j] - ZoneMean(j);
-                if (gap <= 0) continue;
-                _deepSea[j] -= (float)(gap * spent);
-                behind = Math.Max(behind, gap);
+                double gap = _deepSea[j] - SeasonSwing - ZoneMean(j);
+                if (gap > 0) _deepSea[j] -= (float)(gap * spent);
             }
-            if (_veil.Total <= 0.01 && behind < 1) _deepSea = null;
+            if (_veil.Total > 0.01) _deepSea[Height] = 0;
+            else if ((_deepSea[Height] += (float)dt) > 40 * 3.156e7) _deepSea = null;
         }
 
         /// <summary>The aerosol high in the air; setting it hands over the veil of a body without this model.</summary>
@@ -194,8 +195,8 @@ namespace Artemis.Planetary.Surface
         /// <summary>Writes the soot, sulphate and gas stores of a snapshot, apart from <see cref="WriteSnapshot"/>.</summary>
         public static void WriteClimate(StateWriter w, Snapshot s)
         {
-            var c = s.Climate ?? new double[4];
-            w.Array(c, 4);
+            var c = s.Climate ?? new double[6];
+            w.Array(c, 6);
             w.Bool(s.DeepSea != null);
             if (s.DeepSea == null) return;
             w.Int(s.DeepSea.Length);
@@ -205,8 +206,8 @@ namespace Artemis.Planetary.Surface
         /// <summary>Reads what <see cref="WriteClimate"/> wrote into the snapshot just read.</summary>
         public static void ReadClimate(StateReader r, Snapshot s)
         {
-            s.Climate = r.Doubles(4, 0);
-            if (r.Bool()) s.DeepSea = r.Floats(r.Int(0, 4096), 0);
+            s.Climate = r.Doubles(6, -1e31);
+            if (r.Bool()) s.DeepSea = r.Floats(r.Int(0, 4097), 0);
         }
     }
 }

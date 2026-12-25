@@ -32,6 +32,7 @@ namespace Artemis.Planetary.Surface
             _impactorMass += mass;
             BuryPolarDryIce();
             RememberDeepSea();
+            _lastStrike = Time;
 
             int at = CellIndex(centre);
             bool ocean = _water[at] + _ice[at] > 50;
