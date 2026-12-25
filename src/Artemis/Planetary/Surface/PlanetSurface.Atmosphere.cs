@@ -41,8 +41,9 @@ namespace Artemis.Planetary.Surface
         {
             Condensation(dt);
             Escape(dt);
-            _dust *= Math.Exp(-dt / 3.15e7);
-            if (_dust < 1e-4) _dust = 0;
+            _veil.Settle(dt, _globals.SurfacePressure, _gravity);
+            LoseTransientVapour(dt);
+            TrapFrost(dt);
         }
 
         // Gases whose partial pressure exceeds saturation at the cold trap freeze out, and return when it warms.

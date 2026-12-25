@@ -29,7 +29,6 @@ namespace Artemis.Planetary.Surface
         private int _starCount;
         private readonly Vector3[] _starDir = new Vector3[8];
         private readonly double[] _starFlux = new double[8];
-        private double _dust;
 
         // Per-row accumulators (avoid sharing).
         private double[] _rowAbsorbed = null!, _rowEmitted = null!, _rowTau = null!, _rowVapourEq = null!, _rowReflected = null!, _rowIncident = null!;
@@ -99,6 +98,19 @@ namespace Artemis.Planetary.Surface
         {
             if (!(dt > 0)) return;
             dt = Math.Min(dt, 1e11);
+            // Under a veil a long step is cut into months, or a passing winter would be applied to all of it.
+            const double month = 30 * 86400.0;
+            for (int i = 0; i < 240 && dt > 1.5 * month && _veil.Total > 0.01; i++)
+            {
+                Advance(month);
+                dt -= month;
+            }
+            Advance(dt);
+        }
+
+        private void Advance(double dt)
+        {
+            KeepDeepSea(dt);
             SpreadImpactHeat(dt);
             PrepareStep(dt);
             _pool.For(Height, _forceRow);
@@ -164,7 +176,8 @@ namespace Artemis.Planetary.Surface
             double timescale = Math.Max(Math.Min(absPeriod, 3.15e7), Math.Min(dt, 3.15e7));
             _landInertiaCap = inertia * Math.Sqrt(timescale / (2 * Math.PI));
             double column = _pressure / _gravity;
-            _atmosCapacity = 1000 * column * (0.1 + 0.9 * Math.Min(1, dt / 2.6e6));
+            // A deep atmosphere (Titan, Venus) warms and cools as a whole however short the step, as in HeatTarget.
+            _atmosCapacity = 1000 * Math.Max(column * (0.1 + 0.9 * Math.Min(1, dt / 2.6e6)), column - 1.5e4);
 
             double rot = spinning ? Math.Max(0.5, Math.Min(4, Math.Sqrt(absPeriod / 86400))) : 4;
             _diffusion = Math.Min(200, 0.55 * Math.Pow(_pressure / 101325, 0.8) * rot);
@@ -183,12 +196,14 @@ namespace Artemis.Planetary.Surface
             }
             eq /= SurfaceArea;
             _vapourScale = eq > 1e-12 ? Math.Min(20, vapourColumn / eq) : 0;
+            // A comet's vapour around an airless world is too thin for pressure to broaden its lines: no greenhouse.
+            _vapourScale *= PlanetPhysics.Smooth((_pressure - 10) / 40);
 
             // Sulphuric haze builds up over dry, dense CO2 atmospheres (Venus).
             _hazeAlbedo = 0.74 * PlanetPhysics.Smooth((pco2 - 5e5) / 4e6) * (1 - PlanetPhysics.Smooth(_globals.OceanFraction * 10));
             _rayleigh = Math.Min(0.3, 0.035 * _pressure / 1e5);
             _internalFlux = Finite(e.CoreHeatFlux, 0, 1e9) + Finite(e.TidalHeatFlux, 0, 1e9);
-            _dustTransmission = 1.0 / (1.0 + 0.35 * _dust);
+            _dustTransmission = _veil.Transmission(_pressure, _hazeAlbedo);
 
             _starCount = Math.Min(e.Stars.Count, _starDir.Length);
             double cr = Math.Cos(RotationAngle), sr = Math.Sin(RotationAngle);
@@ -312,6 +327,9 @@ namespace Artemis.Planetary.Surface
                 double eqT = Math.Sqrt(Math.Sqrt(forcing / emit + background));
                 double slope = emit * (eqT * eqT + th2) * (eqT + theta);
 
+                double deep = DeepHeat(j, water + ice, theta);
+                if (deep > 0) slope += DeepExchange;
+
                 // Heat capacity: ocean mixed layer, ice or soil, plus coupled air and latent heat of the vapour.
                 double cap = _landInertiaCap;
                 if (water > 0) cap += Math.Min(water, 50) * 4.19e6;
@@ -326,7 +344,7 @@ namespace Artemis.Planetary.Surface
 
                 _cap[k] = (float)Math.Min(cap, 1e30);
                 _slope[k] = (float)slope;
-                _rhs[k] = (float)(forcing - olr);
+                _rhs[k] = (float)(forcing - olr + deep);
 
                 absorbedSum += absorbed;
                 emittedSum += olr;
@@ -558,7 +576,9 @@ namespace Artemis.Planetary.Surface
             _globals.WaterLevel = _seaLevel;
             _globals.SurfacePressure = Pressure();
             _globals.MagneticField = MagneticField();
-            _globals.DustOpticalDepth = _dust;
+            _globals.DustOpticalDepth = _veil.Total;
+            _globals.SootOpticalDepth = _veil.Soot;
+            _globals.SunlightThroughVeil = _veil.Transmission(_globals.SurfacePressure, _hazeAlbedo);
             _globals.Classification = Classify();
         }
 

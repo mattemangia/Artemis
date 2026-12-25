@@ -139,8 +139,12 @@ namespace Artemis.Planetary.Surface
         public double Albedo;
         /// <summary>Magnetic field relative to present Earth.</summary>
         public double MagneticField;
-        /// <summary>Optical depth of the stratospheric dust and soot veil.</summary>
+        /// <summary>Optical depth of the stratospheric veil of dust, soot and sulphate together.</summary>
         public double DustOpticalDepth;
+        /// <summary>The part of it that is soot.</summary>
+        public double SootOpticalDepth;
+        /// <summary>Share of the sunlight still driving the ground under the veil, 1 when the air is clear.</summary>
+        public double SunlightThroughVeil;
         /// <summary>Stellar power absorbed, W/m² (area mean).</summary>
         public double AbsorbedFlux;
         /// <summary>Thermal power emitted to space, W/m² (area mean).</summary>

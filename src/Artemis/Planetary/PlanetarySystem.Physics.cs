@@ -96,11 +96,13 @@ namespace Artemis.Planetary
                 double inner = b.CoreHeatFlux + b.TidalHeating / area;
                 double absorbed = b.Irradiance * (1 - b.Albedo) / 4 + inner;
                 double equilibrium = Math.Max(3, Math.Pow(absorbed * (1 + b.Greenhouse) / Sigma, 0.25));
-                double t = b.SurfaceTemperature;
+                // What a veil has taken away is kept apart, so that it comes back as the veil settles.
+                double t = Math.Max(3, b.SurfaceTemperature - b.ClimateAnomaly);
                 double hot = Math.Max(t, equilibrium);
                 double capacity = t > 1400 ? 5e9 : 2e8;       // J/m^2/K, latent heat of magma included
                 double rate = 4 * Sigma * hot * hot * hot / (capacity * (1 + b.Greenhouse));
-                b.SurfaceTemperature = equilibrium + (t - equilibrium) * Math.Exp(-rate * dt);
+                b.SurfaceTemperature = equilibrium + (t - equilibrium) * Math.Exp(-rate * dt) + b.ClimateAnomaly;
+                LumpedVeil(b, dt, equilibrium);
             }
             double temperature = b.SurfaceTemperature;
 

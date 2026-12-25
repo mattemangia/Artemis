@@ -171,8 +171,10 @@ namespace Artemis.Planetary.Surface
                 for (int k = j * Width, end = k + Width; k < end; k++) s += _water[k] + _ice[k];
                 surface += s * _rowArea[j] * PlanetPhysics.WaterDensity;
             }
-            double target = Math.Min(equilibrium, vapour + surface);
-            double change = (target - vapour) * (1 - Math.Exp(-dt / 8.6e5));
+            // The thin cloud a comet leaves over an airless world does not rain: it is lost to space.
+            double lasting = vapour - Math.Min(vapour, _transientVapour);
+            double target = Math.Min(equilibrium, lasting + surface);
+            double change = (target - lasting) * (1 - Math.Exp(-dt / 8.6e5));
             // Latent heat limits how fast water can change phase.
             double flux = change > 0 ? _globals.AbsorbedFlux + _globals.EmittedFlux : _globals.EmittedFlux + 1;
             double budget = Math.Max(20, flux) * SurfaceArea * dt / PlanetPhysics.LatentVaporisation;
