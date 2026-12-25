@@ -30,6 +30,8 @@ namespace Artemis.Planetary.Surface
             double mass = 4.0 / 3 * Math.PI * radius * radius * radius * density;
             double speed = Math.Min(3e8, Math.Sqrt(2 * energy / mass));
             _impactorMass += mass;
+            BuryPolarDryIce();
+            RememberDeepSea();
 
             int at = CellIndex(centre);
             bool ocean = _water[at] + _ice[at] > 50;
@@ -63,9 +65,7 @@ namespace Artemis.Planetary.Surface
             if (gradual && _fronts.Count < 256) _fronts.Add(NewFront(centre, diameter / 2, energy));
             else ThermalPulse(centre, diameter / 2, energy);
 
-            // Dust and soot veil: about 3 optical depths for a Chicxulub-sized (4e23 J) event.
-            if (_globals.SurfacePressure > 100)
-                _dust = Math.Min(30, _dust + 3 * Math.Sqrt(energy / 4e23) * 5.1e14 / SurfaceArea);
+            RaiseVeil(energy);
 
             // Air blown off by giant impacts.
             double planetMass = gravity * Radius * Radius / (PlanetPhysics.Gravitational * Environment.GravityMultiplier);
@@ -209,7 +209,10 @@ namespace Artemis.Planetary.Surface
 
         private (double Air, double Boiling, bool Burns) HeatTarget()
         {
-            double air = 1000 * _globals.SurfacePressure / Math.Max(0.01, Environment.Gravity) * 0.1;
+            // A tenth of the air takes the heat at first; of a deep atmosphere (Titan, Venus) nearly all of it, or
+            // the pulse would leave far more energy behind than it brought.
+            double column = _globals.SurfacePressure / Math.Max(0.01, Environment.Gravity);
+            double air = 1000 * Math.Max(0.1 * column, column - 1.5e4);
             // Clausius-Clapeyron, inverted for the pressure before the impact.
             double boiling = 1 / (1 / 373.15 - 461.5 / 2.35e6 * Math.Log(Math.Max(611, _globals.SurfacePressure) / 101325));
             boiling = Math.Max(273.15, Math.Min(PlanetPhysics.WaterCritical, boiling > 0 ? boiling : PlanetPhysics.WaterCritical));
@@ -221,6 +224,7 @@ namespace Artemis.Planetary.Surface
         {
             double air = target.Air, boiling = target.Boiling;
             ignites &= target.Burns;
+            WarmCap(k, 0.3 * heat * _rowArea[k / Width]);
             double water = _water[k];
             // Heated skin: about 0.3 m of rock or 2 m of water, plus the lower air.
             double cap = 1e6 + air + Math.Min(water, 2) * 4.19e6;
@@ -495,12 +499,6 @@ namespace Artemis.Planetary.Surface
                 if (Brush(k, c, radius, out _) && _biomass[k] > 0) _fire[k] = 1;
         }
 
-        /// <summary>Adds stratospheric dust or soot, as optical depth.</summary>
-        public void AddDust(double opticalDepth)
-        {
-            _dust = Finite(_dust + opticalDepth, 0, 30);
-            _globals.DustOpticalDepth = _dust;
-        }
 
         /// <summary>Loads Earth-like air, the present sea level (datum) and Earth forcing for one sun at 1 AU.</summary>
         public void SetEarthLike(double obliquity = 0.4091, double orbitalPhase = 0)

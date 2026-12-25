@@ -218,6 +218,16 @@ namespace Artemis.Planetary
         public object? SurfaceModel { get; set; }
         internal double InitialVolatiles = -1;
 
+        // Climate after a blow. A surface model keeps its own veil; these serve a body without one.
+        /// <summary>Aerosol high in the air of a body without a surface model.</summary>
+        public Surface.AerosolVeil Veil;
+        /// <summary>What that veil (and freed carbon dioxide) has done to its temperature so far, K.</summary>
+        public double ClimateAnomaly;
+        /// <summary>Lasting warming from carbon dioxide freed by impacts, K.</summary>
+        public double CarbonWarming;
+        /// <summary>Temperature (K, 0 = never struck), carbon dioxide (kg) and time before the first strike.</summary>
+        public double StrikeTemperature, StrikeCarbon, StrikeTime;
+
         /// <summary>Mean density in kg/m^3.</summary>
         public double Density => Radius > 0 ? Mass / (4.0 / 3.0 * Math.PI * Radius * Radius * Radius) : 0;
         /// <summary>Surface escape velocity in m/s.</summary>
@@ -292,6 +302,8 @@ namespace Artemis.Planetary
                 Id = Id, Name = Name, NameIt = NameIt, Kind = Kind, Mass = Mass, Radius = Radius, Lock = Lock,
                 _composition = _composition, Position = Position, Velocity = Velocity, SpinAxis = SpinAxis,
                 SpinPeriod = SpinPeriod, SpinAngle = SpinAngle, SurfaceTemperature = SurfaceTemperature,
+                Veil = Veil, ClimateAnomaly = ClimateAnomaly, CarbonWarming = CarbonWarming,
+                StrikeTemperature = StrikeTemperature, StrikeCarbon = StrikeCarbon, StrikeTime = StrikeTime,
                 CoreTemperature = CoreTemperature, Albedo = Albedo, Greenhouse = Greenhouse, MagneticField = MagneticField,
                 Color = Color, Color2 = Color2, AtmosphereColor = AtmosphereColor, RingRadius = RingRadius,
                 Primary = Primary, TidalDisruption = TidalDisruption, Stage = Stage, Age = Age, Luminosity = Luminosity,

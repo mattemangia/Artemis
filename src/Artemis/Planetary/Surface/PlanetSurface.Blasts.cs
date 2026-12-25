@@ -31,6 +31,8 @@ namespace Artemis.Planetary.Surface
             double thermal = Finite(blast.ThermalRadius, 0, Math.PI * Radius);
             bool high = blast.Height == SurfaceBlastHeight.High, ground = blast.Height == SurfaceBlastHeight.Ground;
             bool air = _globals.SurfacePressure > 100;
+            BuryPolarDryIce();
+            RememberDeepSea();
             int at = CellIndex(centre);
             bool sea = _water[at] > 200;
 
@@ -46,10 +48,8 @@ namespace Artemis.Planetary.Surface
             else HeatDisc(centre, thermal, heat);
             if (air && !high) Burn(centre, thermal, !sea);
 
-            // Dust lofted by a surface burst, about 3e7 kg of fine grains a megaton, never more than the veil of an
-            // impact of the same energy. Soot of the fires is added by Burn.
-            if (air && ground && !sea)
-                AddDust(Math.Min(6e10 * energy / 4.184e15 / SurfaceArea, 3 * Math.Sqrt(energy / 4e23) * 5.1e14 / SurfaceArea));
+            // Dust lofted by a surface burst. Soot of the fires is added by Burn.
+            if (air && ground && !sea) AddDust(ImpactClimate.BurstDust(energy, SurfaceArea));
 
             double planetMass = gravity * Radius * Radius / (PlanetPhysics.Gravitational * Environment.GravityMultiplier);
             double escape = Finite(Environment.EscapeVelocity, 10, 3e8);
@@ -101,7 +101,7 @@ namespace Artemis.Planetary.Surface
                 for (int k = 0; k < _n; k++)
                     if (Vector3.Dot(CellDirection(k), centre) >= cos && _biomass[k] > 0.5f && _water[k] < 1) SetAlight(k, 1, ref burnt);
             }
-            AddDust(0.01 * 8000 * burnt / SurfaceArea);
+            AddSoot(0.01 * burnt);
         }
 
         private void SetAlight(int k, double share, ref double area)

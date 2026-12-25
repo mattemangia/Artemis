@@ -88,6 +88,8 @@ namespace Artemis.Planetary.Surface
                 OpticalDepth = r.Double(), CloudCover = r.Double(), Albedo = r.Double(), MagneticField = r.Double(),
                 DustOpticalDepth = r.Double(), AbsorbedFlux = r.Double(), EmittedFlux = r.Double(),
                 Classification = (PlanetClass)r.Int(0, 255),
+                // Older saves held the dust alone; the next step works these out.
+                SunlightThroughVeil = 1,
             };
             return s;
         }

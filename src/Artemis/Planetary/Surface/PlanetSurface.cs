@@ -276,7 +276,7 @@ namespace Artemis.Planetary.Surface
             {
                 l.Atmosphere += _gas[g];
                 if (g == (int)PlanetGas.H2O) continue;
-                l.CondensedGas += _condensed[g];
+                l.CondensedGas += _condensed[g] + (g == (int)PlanetGas.CO2 ? _buriedCo2 : 0);
                 l.EscapedGas += _escaped[g];
             }
             return l;
@@ -334,6 +334,8 @@ namespace Artemis.Planetary.Surface
             internal float[]? NativeBiomass; // written apart, see WriteNativeBiomass
             internal int Seed;
             internal double VolcanicDrift;
+            internal double[]? Climate; // written apart, see WriteClimate
+            internal float[]? DeepSea;
             internal SurfaceCrater[] Craters = null!;
             internal StarLight[] Stars = null!;
             internal object[] Fronts = null!;
@@ -355,9 +357,11 @@ namespace Artemis.Planetary.Surface
                 Gas = (double[])_gas.Clone(), Condensed = (double[])_condensed.Clone(), Escaped = (double[])_escaped.Clone(),
                 FluxX = (float[])_qx.Clone(), FluxY = (float[])_qy.Clone(),
                 Craters = _craters.ToArray(), Stars = e.Stars.ToArray(), Globals = _globals, Seed = _seed, VolcanicDrift = _volcanicDrift,
+                Climate = new[] { _veil.Soot, _veil.Sulphate, _buriedCo2, _transientVapour },
+                DeepSea = (float[]?)_deepSea?.Clone(),
                 Scalars = new[]
                 {
-                    Time, RotationAngle, _crustCarbon, _impactorMass, _waterAdded, _gasAdded, _outgassed, _dust, _waveTime,
+                    Time, RotationAngle, _crustCarbon, _impactorMass, _waterAdded, _gasAdded, _outgassed, _veil.Dust, _waveTime,
                     _magmaPool, _geologyTime, _volcanoState, e.Gravity, e.RotationPeriod, e.CoreHeatFlux, e.TidalHeatFlux,
                     e.EscapeVelocity, e.CoreTemperature, e.MagneticFieldOverride, e.RockAlbedo, e.Obliquity, e.OrbitalPeriod, _waterPending, _airPending, _parity ? 1 : 0, _runoffPending,
                     _seaLevel, _lapse, // from the last step: temperatures read before the next one use them
@@ -392,7 +396,10 @@ namespace Artemis.Planetary.Surface
             _volcanicDrift = s.VolcanicDrift;
             var v = s.Scalars;
             Time = v[0]; RotationAngle = v[1]; _crustCarbon = v[2]; _impactorMass = v[3]; _waterAdded = v[4];
-            _gasAdded = v[5]; _outgassed = v[6]; _dust = v[7]; _waveTime = v[8]; _magmaPool = v[9]; _geologyTime = v[10];
+            _gasAdded = v[5]; _outgassed = v[6]; _veil = new AerosolVeil { Dust = v[7] };
+            (_veil.Soot, _veil.Sulphate, _buriedCo2, _transientVapour) =
+                s.Climate is { } c ? (c[0], c[1], c[2], c[3]) : (0, 0, 0, 0);
+            _deepSea = s.DeepSea?.Length == Height ? (float[])s.DeepSea.Clone() : null; _waveTime = v[8]; _magmaPool = v[9]; _geologyTime = v[10];
             _volcanoState = v[11]; e.Gravity = v[12]; e.RotationPeriod = v[13]; e.CoreHeatFlux = v[14]; e.TidalHeatFlux = v[15];
             e.EscapeVelocity = v[16]; e.CoreTemperature = v[17]; e.MagneticFieldOverride = v[18]; e.RockAlbedo = v[19];
             e.Obliquity = v[20]; e.OrbitalPeriod = v[21];
@@ -402,6 +409,10 @@ namespace Artemis.Planetary.Surface
             if (v[28] > 0) BuildVapourTable(v[28], v[29]);
             MarkTerrainDirty();
             if (_sea != null) FindShores();
+            // What the sky lets through is not saved with the other figures: tell it now rather than at the next step.
+            _globals.DustOpticalDepth = _veil.Total;
+            _globals.SootOpticalDepth = _veil.Soot;
+            _globals.SunlightThroughVeil = _veil.Transmission(_globals.SurfacePressure);
         }
 
         /// <summary>Stops the worker threads.</summary>

@@ -127,6 +127,8 @@ namespace Artemis.Planetary.Surface
             bool canBurn = o2 > 1.4e4;
             double grown = 0;
             double years = dt / 3.156e7;
+            // Plants starve below some 80 % of their light.
+            double dark = Math.Min(1, Math.Max(0, 0.85 - _veil.Transmission(_globals.SurfacePressure)) / 0.5);
             double grow = 1 - Math.Exp(-years / 3), die = 1 - Math.Exp(-years / 0.5);
             double burnRate = 1 - Math.Exp(-dt / 86400), fireDecay = Math.Exp(-dt / 172800);
             double spread = Math.Min(1, dt / 43200);
@@ -193,6 +195,8 @@ namespace Artemis.Planetary.Surface
                         if (own > 0) capacity = b > own ? Math.Max(own, capacity) : own;
                         change = (capacity - neighbours) * grow;
                         if (b <= 0) change = Math.Max(0, change * 0.05);
+                        // In the dark under a veil leaves wither, and nothing grows until the light is back.
+                        if (dark > 0) change = Math.Min(change, 0) - b * die * dark;
                     }
                     else
                     {

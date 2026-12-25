@@ -9,7 +9,7 @@ namespace Artemis.Planetary
     // again at the next step).
     public sealed partial class PlanetarySystem
     {
-        private const int StateVersion = 3;
+        private const int StateVersion = 4;
         private const int MaxBodies = 4000, MaxStateParticles = 2_000_000, MaxClusterParticles = 400_000;
         private const long MaxDraws = 20_000_000;
 
@@ -200,6 +200,10 @@ namespace Artemis.Planetary
             if (version < 2) return;
             w.Bool(b.Outline != null);
             if (b.Outline != null) w.Array(b.Outline.Radii.ToArray(), b.Outline.Radii.Length);
+            if (version < 4) return;
+            w.Double(b.Veil.Dust); w.Double(b.Veil.Soot); w.Double(b.Veil.Sulphate);
+            w.Double(b.ClimateAnomaly); w.Double(b.CarbonWarming);
+            w.Double(b.StrikeTemperature); w.Double(b.StrikeCarbon); w.Double(b.StrikeTime);
         }
 
         private static CelestialBody ReadBody(StateReader r, double gravity, int version)
@@ -244,6 +248,10 @@ namespace Artemis.Planetary
             for (int i = 0; i < trail; i++) b.Trail.Add(r.Vector());
             if (version >= 2 && r.Bool())
                 b.Outline = new BodyOutline(r.Floats(BodyOutline.Rows * BodyOutline.Columns, BodyOutline.Least, BodyOutline.Greatest));
+            if (version < 4) return b;
+            b.Veil = new Surface.AerosolVeil { Dust = r.Range(0, 30), Soot = r.Range(0, 30), Sulphate = r.Range(0, 30) };
+            b.ClimateAnomaly = r.Range(-1e4, 1e4); b.CarbonWarming = r.Range(0, 1e3);
+            b.StrikeTemperature = r.Range(0, 1e12); b.StrikeCarbon = r.Range(0, 1e27); b.StrikeTime = r.Double();
             return b;
         }
     }
