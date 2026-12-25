@@ -409,6 +409,10 @@ namespace Artemis.Planetary.Surface
             if (v[28] > 0) BuildVapourTable(v[28], v[29]);
             MarkTerrainDirty();
             if (_sea != null) FindShores();
+            // What the sky lets through is not saved with the other figures: tell it now rather than at the next step.
+            _globals.DustOpticalDepth = _veil.Total;
+            _globals.SootOpticalDepth = _veil.Soot;
+            _globals.SunlightThroughVeil = _veil.Transmission(_globals.SurfacePressure);
         }
 
         /// <summary>Stops the worker threads.</summary>

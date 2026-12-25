@@ -165,6 +165,7 @@ public class ImpactClimateTests
         using var restored = SmallEarth();
         restored.Restore(copy);
         Assert.Equal(hit.Veil.Total, restored.Veil.Total, 12);
+        Assert.Equal(hit.Globals.SunlightThroughVeil, restored.Globals.SunlightThroughVeil, 0.01);
         Run(hit, Month, 12);
         Run(restored, Month, 12);
         Assert.Equal(hit.Globals.MeanTemperature, restored.Globals.MeanTemperature, 1e-3);
