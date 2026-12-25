@@ -128,7 +128,7 @@ namespace Artemis.Matter
             public float H, C, GX, GY, GZ, WX, WY, WZ, GLength, Air, MaxSpeed, ThermalScale, MaxDiffusion;
             public float MinX, MinY, MinZ, MaxX, MaxY, MaxZ, Ground, Moved2, InvCell;
             public int N, MaxSlots, MaxContacts, Materials, Dim, FullBonds, Solid, AllowSleep, SleepSteps, Sized, AnySoft;
-            public int BucketMask, Ignored;
+            public int BucketMask, Ignored, Tracing;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -144,7 +144,9 @@ namespace Artemis.Matter
             public OpenCLRuntime Runtime = null!;
             public int Capacity, Slots, Table, IgnoredCapacity, Materials;
             public IntPtr Params, Org, PosA, PosB, VelA, VelB, Prm, Bonds, Meta, Work, Contacts, ContactCount;
-            public IntPtr Pairs, Info, Ref, Acc, Impact, StrikeOn, StrikeSpeed, Wake, Ctl, Head, Next, Cell, Ignored;
+            public IntPtr Pairs, Info, Ref, Acc, Impact, StrikeOn, StrikeSpeed, Wake, Ctl, Head, Next, Cell, Ignored, Scrapes;
+            public Float4[] HScrapes = Array.Empty<Float4>();
+            public float[] Times = Array.Empty<float>();
             public readonly GpuParams[] P = new GpuParams[1];
             public readonly int[] Control = new int[4];
             // What the device holds: the same layout as the packed arrays.
@@ -187,6 +189,7 @@ namespace Artemis.Matter
                     Table = 1024;
                     while (Table < c * 2) Table <<= 1;
                     Head = Buffer(Table * 4L);
+                    Scrapes = Buffer(ScrapeRoom * 64L);
                     HOrg = new Float4[c]; HPos = new Float4[c]; HVel = new Float4[c]; HPrm = new Float4[c];
                     HImpact = new Float4[c]; HStrikeSpeed = new Float4[c];
                     HMeta = new Int4[c]; HWork = new Int4[c]; HStrikeOn = new Int4[c];
@@ -233,7 +236,7 @@ namespace Artemis.Matter
                 Release(ref Prm); Release(ref Meta); Release(ref Work); Release(ref Ref); Release(ref Acc); Release(ref Impact);
                 Release(ref StrikeOn); Release(ref StrikeSpeed); Release(ref Wake); Release(ref ContactCount); Release(ref Contacts);
                 Release(ref Next); Release(ref Cell); Release(ref Ctl); Release(ref Head); Release(ref Bonds);
-                Release(ref List); Release(ref JointPos); Release(ref JointVel); Release(ref Sums);
+                Release(ref List); Release(ref JointPos); Release(ref JointVel); Release(ref Sums); Release(ref Scrapes);
                 Capacity = 0; Slots = 0;
             }
 
@@ -247,6 +250,8 @@ namespace Artemis.Matter
 
         // Particles compared and sent together, and summed together on the device.
         private const int SendBlock = 256, SumBlock = 256;
+        // Fast contacts a batch can bring back (as in the kernels): it stops when half is used.
+        private const int ScrapeRoom = 16384;
         private const int ChangedBonds = 1, ChangedImpact = 2, ChangedStrikes = 4, ChangedWake = 8;
 
         private GpuState? _gpu;
@@ -373,8 +378,8 @@ namespace Artemis.Matter
                     bool even = (s & 1) == 0;
                     rt.SetArg(step, 2, even ? g.PosA : g.PosB); rt.SetArg(step, 3, even ? g.VelA : g.VelB);
                     rt.SetArg(step, 4, even ? g.PosB : g.PosA); rt.SetArg(step, 5, even ? g.VelB : g.VelA);
-                    rt.SetArg(step, 21, s);
-                    rt.SetArg(step, 22, StepLength(dt, left, count, s));
+                    rt.SetArg(step, 22, s);
+                    rt.SetArg(step, 23, StepLength(dt, left, count, s));
                     rt.Launch(step, g.Global);
                     if ((k + 1) % g.FlushEvery == 0) rt.Flush();
                 }
@@ -421,6 +426,8 @@ namespace Artemis.Matter
             if ((done & 1) != 0) { (g.PosA, g.PosB) = (g.PosB, g.PosA); (g.VelA, g.VelB) = (g.VelB, g.VelA); }
             Download(g, n, slots);
             _jointsOnDevice = 0;
+            if (g.Times.Length < done) g.Times = new float[Math.Max(done, 256)];
+            for (int s = 0; s < done; s++) g.Times[s] = StepLength(dt, left, count, s);
             Apply(g, n, slots, done, StepLength(dt, left, count, done - 1), time, jointsDone);
             executed = done;
             simulated = time;
@@ -570,7 +577,7 @@ namespace Artemis.Matter
                 N = n, MaxSlots = slots, MaxContacts = _maxContacts, Materials = _used.Count, Dim = _dim,
                 FullBonds = FullBonds, Solid = (int)Settings.SolidBounds, AllowSleep = Settings.AllowSleeping ? 1 : 0,
                 SleepSteps = _sleepSteps, Sized = _anySized ? 1 : 0, AnySoft = _anySoft ? 1 : 0,
-                BucketMask = g.Table - 1, Ignored = _ignored.Count,
+                BucketMask = g.Table - 1, Ignored = _ignored.Count, Tracing = Tracing ? 1 : 0,
             };
             rt.WriteRange(g.Params, g.P, 0, 1);
             bool all = GpuSendAll || g.HeldN != n || g.HeldSlots < slots;
@@ -643,7 +650,7 @@ namespace Artemis.Matter
         private static void SetStepArguments(GpuState g, IntPtr step)
         {
             var a = new[] { g.Params, g.Org, g.PosA, g.VelA, g.PosB, g.VelB, g.Prm, g.Bonds, g.Meta, g.Work, g.Contacts, g.ContactCount,
-                g.Pairs, g.Info, g.Ref, g.Acc, g.Impact, g.StrikeOn, g.StrikeSpeed, g.Wake, g.Ctl };
+                g.Pairs, g.Info, g.Ref, g.Acc, g.Impact, g.StrikeOn, g.StrikeSpeed, g.Wake, g.Ctl, g.Scrapes };
             for (int k = 0; k < a.Length; k++) g.Runtime.SetArg(step, k, a[k]);
         }
 
@@ -704,6 +711,11 @@ namespace Artemis.Matter
             else Array.Clear(g.HStrikeSpeed, 0, n);
             if ((changed & ChangedWake) != 0) Read(rt, g.Wake, g.HWake, n);
             else Array.Clear(g.HWake, 0, n);
+            if (g.Control[3] > 0)
+            {
+                if (g.HScrapes.Length == 0) g.HScrapes = new Float4[4 * ScrapeRoom];
+                Read(rt, g.Scrapes, g.HScrapes, 4 * Math.Min(g.Control[3], ScrapeRoom));
+            }
 
             // The impulses, for the ledger, are added up on the device.
             int blocks = (n + SumBlock - 1) / SumBlock;
@@ -737,7 +749,7 @@ namespace Artemis.Matter
                 if (_chunkAwake[c] <= 0) continue;
                 _activeChunks[_activeCount++] = c;
                 Chunk q = _chunks[c] ??= new Chunk();
-                q.Broken.Clear(); q.Wake.Clear(); q.Sleep.Clear(); q.Kill.Clear(); q.Trigger.Clear(); q.Strikes.Clear();
+                q.Broken.Clear(); q.Wake.Clear(); q.Sleep.Clear(); q.Kill.Clear(); q.Trigger.Clear(); q.Strikes.Clear(); q.Scrapes.Clear();
                 q.EventCount = 0; q.MaxSpeed2 = 0; q.Moved = false;
                 q.GX = q.GY = q.GZ = q.BX = q.BY = q.BZ = q.SX = q.SY = q.SZ = q.DX = q.DY = q.DZ = 0;
             }
@@ -799,9 +811,10 @@ namespace Artemis.Matter
                 {
                     Float4 hit = g.HImpact[i];
                     if (!(hit.X > 0) || !IsAwake(_state[i])) continue;
+                    bool spark = hit.Z > 0 && Sparking(MatterMaterials.ByIndex(_mat[i]), MatterMaterials.ByIndex(_mat[(int)hit.Y])) != null;
                     q.Events[q.EventCount++] = new MatterEvent
                     {
-                        Kind = hit.Z > 0 ? MatterEventKind.Spark : MatterEventKind.Impact,
+                        Kind = spark ? MatterEventKind.Spark : MatterEventKind.Impact,
                         Position = (Position(i) + Position((int)hit.Y)) * 0.5f,
                         Velocity = Velocity(i), Intensity = hit.X, Material = _mat[i],
                     };
@@ -823,12 +836,65 @@ namespace Artemis.Matter
             _exposed.Clear();
             ApplyQueued();
             _listDirty = true;
+            ApplyDeviceScrapes(g, n, done, before, _time - time);
 
             int slow = (int)(Multiples(before + done - 1, 16) - Multiples(before - 1, 16));
             if (slow > 0) SlowPass(dt * 16 * slow);
             if (!jointsDone) StepJoints(dt);
             long rests = Multiples(before + done, 32) - Multiples(before, 32);
             for (long k = 0; k < rests; k++) RestBodies();
+        }
+
+        // The fast contacts the substeps saw, put in the order of the processor whatever order the device
+        // wrote them in: by substep, particle, then partner, the floor last; no more to a chunk than there.
+        private void ApplyDeviceScrapes(GpuState g, int n, int done, long before, double start)
+        {
+            int written = g.Control[3];
+            if (written <= 0 || !Tracing) return;
+            int held = Math.Min(written, ScrapeRoom);
+            Float4[] a = g.HScrapes;
+            var keys = new (int Step, int I, int J, int At)[held];
+            int count = 0;
+            for (int k = 0; k < held; k++)
+            {
+                Float4 head = a[4 * k];
+                int step = (int)head.X;
+                // With no room left the last substep is only partly told: leave it out, the same each time.
+                if (written > ScrapeRoom && step >= done - 1) continue;
+                int j = (int)head.Z;
+                keys[count++] = (step, (int)head.Y, j < 0 ? int.MaxValue : j, k);
+            }
+            Array.Sort(keys, 0, count);
+
+            double time = _time;
+            long steps = _steps;
+            float dt = _dt;
+            int at = 0, chunk = -1, kept = 0;
+            double now = start;
+            for (int s = 0; s < done && at < count; s++)
+            {
+                now += g.Times[s];
+                _time = now; _steps = before + s + 1; _dt = g.Times[s];
+                for (chunk = -1; at < count && keys[at].Step == s; at++)
+                {
+                    int i = keys[at].I, k = keys[at].At;
+                    if (i >> ChunkShift != chunk) { chunk = i >> ChunkShift; kept = 0; }
+                    int j = keys[at].J == int.MaxValue ? -1 : keys[at].J;
+                    if (kept++ >= ScrapeLimit || (uint)i >= (uint)n || j >= n || !Alive(i) || j >= 0 && !Alive(j)) continue;
+                    Float4 head = a[4 * k], v = a[4 * k + 1], p = a[4 * k + 2], q = a[4 * k + 3];
+                    var pi = new Vector3(g.HOrg[i].X + p.X, g.HOrg[i].Y + p.Y, g.HOrg[i].Z + p.Z);
+                    var pj = j < 0 ? default : new Vector3(g.HOrg[j].X + q.X, g.HOrg[j].Y + q.Y, g.HOrg[j].Z + q.Z);
+                    if (j >= 0)
+                    {
+                        // The surface has moved on since: the contact goes with it.
+                        bool first = q.W > p.W;
+                        Vector3 moved = Position(first ? i : j) - (first ? pi : pj);
+                        pi += moved; pj += moved;
+                    }
+                    Follow(new Scrape(i, j, head.W, v.W, new Vector3(v.X, v.Y, v.Z)), pi, pj, p.W, q.W);
+                }
+            }
+            _time = time; _steps = steps; _dt = dt;
         }
 
         // How many multiples of a step count lie in 0..last.

@@ -112,7 +112,11 @@ namespace Artemis.Matter
         private void ApplyScrapes(Chunk q)
         {
             foreach (Scrape s in q.Scrapes)
-                if (Tracing) Follow(s);
+            {
+                if (!Tracing || !Alive(s.I) || s.J >= 0 && !Alive(s.J)) continue;
+                bool floor = s.J < 0;
+                Follow(s, Position(s.I), floor ? default : Position(s.J), floor ? 0 : Velocity(s.I).LengthSquared(), floor ? 0 : Velocity(s.J).LengthSquared());
+            }
             q.Scrapes.Clear();
         }
 
@@ -164,16 +168,16 @@ namespace Artemis.Matter
             return Math.Min(ambient + rise, limit);
         }
 
-        private void Follow(in Scrape s)
+        // Positions and squared speeds are those of the two at the contact: the host's, or what a device saw.
+        private void Follow(in Scrape s, Vector3 pi, Vector3 pj, float vi, float vj)
         {
             int i = s.I, j = s.J;
-            if (!Alive(i) || j >= 0 && !Alive(j)) return;
             int striker = i, surface = j;
+            Vector3 at = pi, under = pj;
             Vector3 velocity = s.Velocity;   // of the striker seen from the surface
             if (j >= 0)
             {
-                float vi = Velocity(i).LengthSquared(), vj = Velocity(j).LengthSquared();
-                if (vj > vi) { striker = j; surface = i; }
+                if (vj > vi) { striker = j; surface = i; (at, under) = (under, at); }
                 else velocity = -velocity;
             }
             MatterMaterial hit = MatterMaterials.ByIndex(_mat[striker]);
@@ -186,15 +190,15 @@ namespace Artemis.Matter
             if (surface < 0)
             {
                 normal = Vector3.UnitY;
-                point = Position(striker);
+                point = at;
                 point.Y = Settings.BoundsMin.Y;
             }
             else
             {
-                normal = MatterTrace.Unit(Position(striker) - Position(surface));
+                normal = MatterTrace.Unit(at - under);
                 if (normal == Vector3.Zero) return;
                 float a = SizeOf(striker), b = SizeOf(surface);
-                point = Position(surface) + normal * (0.5f * b * Math.Min(1f, a / b));
+                point = under + normal * (0.5f * b * Math.Min(1f, a / b));
             }
             Vector3 way = velocity / speed;
             float into = Math.Abs(Vector3.Dot(way, normal));
