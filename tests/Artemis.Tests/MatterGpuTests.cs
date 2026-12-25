@@ -78,7 +78,7 @@ public class MatterGpuTests(ITestOutputHelper output)
     }
 
     // A ball through a brick wall beside falling blocks of wood, steel and rubber.
-    private static MatterWorld Impact(bool gpu, float nudge = 0)
+    internal static MatterWorld Impact(bool gpu, float nudge = 0)
     {
         var w = World(gpu);
         w.AddBody(new BoxShape(0.15f, 0.8f, 1.2f), M("brick"), new Vector3(0, 0.4f, 0), Quaternion.Identity, Vector3.Zero);
@@ -89,38 +89,42 @@ public class MatterGpuTests(ITestOutputHelper output)
         return w;
     }
 
+    // Means over runs that differ by half a thousandth of a speed. The standard deviations were
+    // measured over 24 runs on each side, whose means agreed (broken bonds 3279 on the processor
+    // and 3261 on the device, fragments 107.3 and 106.3).
     [OpenCLFact]
     public void TheMaterialsBehaveAsOnTheProcessor()
     {
-        var cpu = new List<Result>();
-        foreach (float nudge in new[] { 0f, 0.001f, -0.001f, 0.002f, -0.002f })
+        const int Runs = 6;
+        List<Result> Play(bool gpu) => Enumerable.Range(1, Runs).Select(k =>
         {
-            using var w = Impact(false, nudge);
+            using var w = Impact(gpu, 0.0005f * k);
             int bonds = Bonds(w);
             Run(w, 0.25f);
-            cpu.Add(Measure(w, bonds));
-            output.WriteLine("CPU " + cpu[^1]);
-        }
-        using var g = Impact(true);
-        int before = Bonds(g);
-        Run(g, 0.25f);
-        AssertOnDevice(g);
-        Result r = Measure(g, before);
-        output.WriteLine("GPU " + r + $"  ({g.GpuSteps} substeps, {g.GpuBatches} batches)");
+            if (gpu) AssertOnDevice(w);
+            return Measure(w, bonds);
+        }).ToList();
+        AssertSameMeans(Play(false), Play(true),
+            ("kinetic energy", 1450, r => r.Kinetic),
+            ("elastic energy", 200, r => r.Elastic),
+            ("mean height", 0.0033, r => r.Height),
+            ("broken bonds", 52, r => r.Broken),
+            ("fragments", 5.2, r => r.Fragments),
+            ("momentum x", 155, r => r.Momentum.X),
+            ("momentum y", 265, r => r.Momentum.Y));
+    }
 
-        // Within the spread the processor gets from a change of a thousandth in a speed, and a margin.
-        void Within(string what, Func<Result, double> of, double margin)
+    // Fails where the two means are further apart than three standard errors of their difference.
+    private void AssertSameMeans<T>(List<T> cpu, List<T> device, params (string Name, double Deviation, Func<T, double> Of)[] measures)
+    {
+        var failed = new List<string>();
+        foreach (var (name, deviation, of) in measures)
         {
-            double low = cpu.Min(of), high = cpu.Max(of), spread = high - low;
-            Assert.True(of(r) >= low - spread - margin && of(r) <= high + spread + margin, $"{what}: {of(r)} against {low} .. {high}");
+            double a = cpu.Average(of), b = device.Average(of), limit = 3 * deviation * Math.Sqrt(1.0 / cpu.Count + 1.0 / device.Count);
+            output.WriteLine($"{name}: {a:0.####} on the processor, {b:0.####} on the device, apart at most {limit:0.####}");
+            if (Math.Abs(a - b) > limit) failed.Add(name);
         }
-        Within("kinetic energy", x => x.Kinetic, 0.1 * cpu[0].Kinetic);
-        Within("elastic energy", x => x.Elastic, 0.2 * cpu[0].Elastic);
-        Within("height", x => x.Height, 0.02 * cpu[0].Height);
-        Within("broken bonds", x => x.Broken, 0.08 * cpu[0].Broken + 3);
-        Within("fragments", x => x.Fragments, 0.15 * cpu[0].Fragments + 3);
-        Within("momentum x", x => x.Momentum.X, 0.05 * cpu[0].Momentum.Length() + 1);
-        Within("momentum y", x => x.Momentum.Y, 0.05 * cpu[0].Momentum.Length() + 1);
+        Assert.Empty(failed);
     }
 
     // Two particles joined by one bond, pulled apart or pushed together by their own speeds.
@@ -257,21 +261,21 @@ public class MatterGpuTests(ITestOutputHelper output)
 
     // Everything the device hands back to the host: panes that shatter, a small thing that strikes,
     // a wall asleep that is hit, matter that leaves the world and a charge set off by a blow.
-    private static MatterWorld Range(bool gpu, float nudge = 0)
+    internal static MatterWorld Range(bool gpu, int k = 0)
     {
         var w = World(gpu);
         w.AddBody(new BoxShape(0.05f, 0.7f, 0.9f), M("glass"), new Vector3(0, 0.35f, 0), Quaternion.Identity, Vector3.Zero);
         w.AddBody(new BoxShape(0.05f, 0.7f, 0.9f), M("glass_tempered"), new Vector3(0.6f, 0.35f, 0), Quaternion.Identity, Vector3.Zero);
         var points = new Vector3[8];
-        for (int k = 0; k < 8; k++) points[k] = new Vector3(-0.5f + 0.012f * (k & 1), 0.4f + 0.012f * (k >> 1 & 1), 0.012f * (k >> 2 & 1));
-        Assert.True(w.AddCluster(points, Enumerable.Repeat(M("lead"), 8).ToArray(), ReadOnlySpan<float>.Empty, 0.015f, 0.02f, new Vector3(250 + nudge, 0, 0)) >= 0);
+        for (int n = 0; n < 8; n++) points[n] = new Vector3(-0.5f + 0.012f * (n & 1), 0.4f + 0.012f * (n >> 1 & 1), 0.012f * (n >> 2 & 1));
+        Assert.True(w.AddCluster(points, Enumerable.Repeat(M("lead"), 8).ToArray(), ReadOnlySpan<float>.Empty, 0.015f, 0.02f, new Vector3(250 + 0.02f * k, 0, 0)) >= 0);
         int wall = w.AddBody(new BoxShape(0.15f, 0.6f, 0.6f), M("brick"), new Vector3(1.4f, 0.3f, 0), Quaternion.Identity, Vector3.Zero);
         w.Rest(wall);
-        w.AddBody(new BoxShape(0.2f, 0.2f, 0.2f), M("oak"), new Vector3(1.4f, 0.75f, 0), Quaternion.Identity, new Vector3(0, -5, 0));
+        w.AddBody(new BoxShape(0.2f, 0.2f, 0.2f), M("oak"), new Vector3(1.4f, 0.75f, 0), Quaternion.Identity, new Vector3(0, -5 + 0.001f * k, 0));
         // Past the open side of the world.
         w.AddBody(new BoxShape(0.15f, 0.15f, 0.15f), M("oak"), new Vector3(49.7f, 1f, 0), Quaternion.Identity, new Vector3(8, 0, 0));
         w.AddBody(new BoxShape(0.2f, 0.2f, 0.2f), M("petn"), new Vector3(-3, 0.1f, 0), Quaternion.Identity, Vector3.Zero);
-        w.AddBody(new SphereShape(0.1f), M("steel_mild"), new Vector3(-3, 0.7f, 0), Quaternion.Identity, new Vector3(0, -700, 0));
+        w.AddBody(new SphereShape(0.1f), M("steel_mild"), new Vector3(-3, 0.7f, 0), Quaternion.Identity, new Vector3(0, -700 + 0.02f * k, 0));
         return w;
     }
 
@@ -281,7 +285,7 @@ public class MatterGpuTests(ITestOutputHelper output)
         var cpu = new List<(Result R, double Lost, int Detonations, int Marks)>();
         var gpu = cpu.ToList();
         var events = new MatterEvent[4096];
-        foreach (var (device, nudge) in new[] { (false, 0f), (false, 0.01f), (false, -0.01f), (true, 0f) })
+        foreach (var (device, nudge) in new[] { (false, 0), (false, 1), (false, -1), (true, 0) })
         {
             using var w = Range(device, nudge);
             int before = Bonds(w), detonations = 0;
@@ -304,18 +308,44 @@ public class MatterGpuTests(ITestOutputHelper output)
         }
         var r = gpu[0];
         Assert.True(cpu[0].Detonations > 0 && cpu[0].Lost > 0 && cpu[0].Marks > 0, "the scene should do all of it");
-        Assert.True(r.Detonations > 0);
+        Assert.Equal(cpu[0].Detonations, r.Detonations);
         Assert.True(r.Marks > 0);
         Assert.Equal(cpu[0].Lost, r.Lost, 3);
-        void Within(string what, Func<Result, double> of, double margin)
+    }
+
+    // The same scene, broken bonds and fragments, over runs that differ by thousandths. It is chaotic:
+    // single runs cannot be compared, means can. The standard deviations were measured over 72 runs on
+    // each side, whose means agreed (broken bonds 1932.2 on the processor, 1931.4 on the device).
+    // A difference beyond three standard errors of the two means fails. (The tempered pane has two
+    // outcomes on either side, whole or diced, when the bullet is slower than these.)
+    [OpenCLFact]
+    public void TheFirstBlowsBreakAsMuchAsOnTheProcessor()
+    {
+        const int Runs = 8;
+        List<(int[] Broken, int Fragments)> Play(bool gpu) => Enumerable.Range(1, Runs).Select(k =>
         {
-            double low = cpu.Min(c => of(c.R)), high = cpu.Max(c => of(c.R)), spread = high - low;
-            Assert.True(of(r.R) >= low - spread - margin && of(r.R) <= high + spread + margin, $"{what}: {of(r.R)} against {low} .. {high}");
-        }
-        Within("broken bonds", x => x.Broken, 0.1 * cpu[0].R.Broken);
-        Within("fragments", x => x.Fragments, 0.15 * cpu[0].R.Fragments + 5);
-        Within("kinetic energy", x => x.Kinetic, 0.15 * cpu[0].R.Kinetic);
-        Within("height", x => x.Height, 0.1 * cpu[0].R.Height);
+            using var w = Range(gpu, k);
+            var broken = BondsByBody(w);
+            Run(w, 0.005f);
+            Run(w, 0.005f);
+            if (gpu) AssertOnDevice(w);
+            var after = BondsByBody(w);
+            return (broken.Select((n, b) => n - after[b]).ToArray(), Enumerable.Range(0, w.BodyCount).Sum(b => w.CountFragments(b)));
+        }).ToList();
+        AssertSameMeans<(int[] Broken, int Fragments)>(Play(false), Play(true),
+            ("broken bonds", 99, r => r.Broken.Sum()),
+            ("fragments", 15, r => r.Fragments),
+            ("glass pane", 15, r => r.Broken[0]),
+            ("tempered pane", 9, r => r.Broken[1]),
+            ("brick wall", 88, r => r.Broken[3]));
+    }
+
+    private static int[] BondsByBody(MatterWorld w)
+    {
+        var n = new int[w.BodyCount];
+        for (int i = 0; i < w.Count; i++)
+            if ((w.State[i] & (byte)MatterState.Alive) != 0 && w.Probe(i) is { Body: >= 0 } p) n[p.Body] += p.Bonds;
+        return n.Select(x => x / 2).ToArray();
     }
 
     [Fact]
@@ -344,6 +374,93 @@ public class MatterGpuTests(ITestOutputHelper output)
             return stream.ToArray();
         }
         Assert.Equal(State(), State());
+    }
+
+    // Only what the host changed is sent again: the result must be the bits of sending everything.
+    [OpenCLFact]
+    public void SendingOnlyWhatTheHostChangedGivesTheSameBits()
+    {
+        (byte[] State, long Sent) Play(bool all)
+        {
+            using var w = Impact(true);
+            w.GpuSendAll = all;
+            var edits = new Action[]
+            {
+                () => w.ApplyImpulse(new Vector3(1, 0.9f, 0), 0.3f, new Vector3(0, 40, 5)),
+                () => w.Heat(new Vector3(0, 0.4f, 0), 0.3f, 400),
+                () => w.SetVelocity(2, new Vector3(-3, 1, 0)),
+                () => w.SetAnchored(4, true),
+                () => w.TransformBody(3, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.4f), new Vector3(1, 1.6f, 0), new Vector3(0, 0.5f, 0)),
+                () => w.SetAnchored(4, false),
+                () => w.Paint(new Vector3(0, 0.2f, 0), 0.25f, M("glass")),
+                () => w.RemoveInRadius(new Vector3(0, 0.7f, 0.5f), 0.12f),
+                () => w.AddBody(new BoxShape(0.2f, 0.2f, 0.2f), M("oak"), new Vector3(0.6f, 1.4f, 0), Quaternion.Identity, new Vector3(0, -2, 0)),
+                () => w.RemoveBody(3),
+            };
+            foreach (var edit in edits)
+            {
+                Run(w, 0.01f);
+                edit();
+                Run(w, 0.01f);
+            }
+            AssertOnDevice(w);
+            var stream = new MemoryStream();
+            w.WriteState(stream);
+            return (stream.ToArray(), w.GpuBytesSent);
+        }
+        var changed = Play(false);
+        var everything = Play(true);
+        output.WriteLine($"sent {changed.Sent:N0} bytes against {everything.Sent:N0}");
+        Assert.Equal(everything.State, changed.State);
+        Assert.True(changed.Sent < everything.Sent / 2);
+    }
+
+    // The same when slow things fall asleep, which the device does not do by itself.
+    [OpenCLFact]
+    public void SendingOnlyWhatChangedWhileThingsFallAsleepGivesTheSameBits()
+    {
+        byte[] Play(bool all)
+        {
+            var w = World(true);
+            using var _ = w;
+            w.GpuSendAll = all;
+            w.AddBody(new BoxShape(0.3f, 0.2f, 0.3f), M("brick"), new Vector3(0, 0.1f, 0), Quaternion.Identity, Vector3.Zero);
+            w.AddBody(new BoxShape(0.3f, 0.2f, 0.3f), M("oak"), new Vector3(1, 0.1f, 0), Quaternion.Identity, Vector3.Zero);
+            w.AddBody(new SphereShape(0.1f), M("steel_mild"), new Vector3(3, 2.5f, 0), Quaternion.Identity, new Vector3(-3.5f, 0, 0));
+            Run(w, 1.2f);
+            Assert.True(w.AwakeCount < w.Count, "nothing fell asleep");
+            AssertOnDevice(w);
+            var stream = new MemoryStream();
+            w.WriteState(stream);
+            return stream.ToArray();
+        }
+        Assert.Equal(Play(true), Play(false));
+    }
+
+    // A driver that cannot compile the kernels leaves the world on the processor and says why.
+    [OpenCLFact]
+    public void AKernelThatDoesNotCompileLeavesTheWorldOnTheProcessor()
+    {
+        using var w = Impact(true);
+        w.GpuSourceForTests = "__kernel void matter_step( {";
+        Run(w, 0.01f);
+        Assert.Contains("clBuildProgram", w.GpuError);
+        Assert.False(w.UseGpu);
+        Assert.Equal(0, w.GpuSteps);
+        Assert.InRange(w.Time, 0.0099f, 0.0101f);
+    }
+
+    [OpenCLFact]
+    public void ADriverFailureWhileTheHostHoldsJointsPutsTheirParticlesBack()
+    {
+        using var cpu = Machine(false);
+        using var w = Machine(true);
+        w.GpuFaultInJoints = 2;
+        Run(cpu, 0.2f);
+        Run(w, 0.2f);
+        Assert.Contains("injected", w.GpuError);
+        for (int b = 0; b < cpu.BodyCount; b++)
+            Assert.True(Vector3.Distance(cpu.GetBodyStats(b).CenterOfMass, w.GetBodyStats(b).CenterOfMass) < 0.01f, $"body {b}");
     }
 
     [OpenCLFact]

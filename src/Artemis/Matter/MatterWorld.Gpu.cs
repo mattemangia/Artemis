@@ -9,12 +9,29 @@ using Vector3 = System.Numerics.Vector3;
 
 namespace Artemis.Matter
 {
-    // Substeps on a graphics card through OpenCL. The host arrays stay the state of the world:
-    // a batch copies them to the device, runs many substeps there and copies the result back.
+    // Substeps on a graphics card through OpenCL. The host arrays stay the state of the world.
+    // What the device holds is kept a copy of: before a batch the state is packed and compared with
+    // that copy, and only what differs is sent, so that nothing the host writes can be missed and
+    // nothing has to mark it. After a batch only what the substeps changed is read back.
     // The device does what every substep does (bonds, contacts, integration, contact lists); it
     // stops a batch at the first substep after which the host has something to do (a particle to
     // wake, a pane to shatter, a particle to remove), and the host does it with its own code. Joints
     // stay on the host as well: while one moves, the particles it needs come back after every substep.
+    /// <summary>What keeps substeps off the graphics card.</summary>
+    public enum MatterGpuBlock
+    {
+        None,
+        /// <summary>The card, its driver or OpenCL failed: <see cref="MatterWorld.GpuError"/> says how.</summary>
+        Failed,
+        FewParticles,
+        ExplosionGas,
+        Flows,
+        TooManyMaterials,
+        Liquid,
+        /// <summary>A build without OpenCL.</summary>
+        Unsupported,
+    }
+
     public sealed partial class MatterWorld
     {
         private bool _useGpu;
@@ -52,22 +69,42 @@ namespace Artemis.Matter
 
         internal long GpuRebuilds { get; private set; }
 
-        /// <summary>Why the graphics card cannot take the next substeps, or null when it can.</summary>
-        public string? GpuBlocker()
+        /// <summary>For tests: send the whole state before every batch.</summary>
+        internal bool GpuSendAll { get; set; }
+
+        /// <summary>Bytes of particle state copied to the card and back.</summary>
+        internal long GpuBytesSent { get; private set; }
+        internal long GpuBytesRead { get; private set; }
+
+        /// <summary>Why the graphics card cannot take the next substeps.</summary>
+        public MatterGpuBlock GpuBlock()
         {
 #if NETSTANDARD2_1
-            return "OpenCL is not supported on .NET Standard 2.1";
+            return MatterGpuBlock.Unsupported;
 #else
-            if (GpuError != null) return GpuError;
-            if (_awakeCount < GpuMinParticles) return "few particles in motion";
-            if (_gasCount > 0) return "explosion gas";
-            if (_flows.Length > 0) return "jets or wind";
-            if (_used.Count > 1023) return "too many materials";
+            if (GpuError != null) return MatterGpuBlock.Failed;
+            if (_awakeCount < GpuMinParticles) return MatterGpuBlock.FewParticles;
+            if (_gasCount > 0) return MatterGpuBlock.ExplosionGas;
+            if (_flows.Length > 0) return MatterGpuBlock.Flows;
+            if (_used.Count > 1023) return MatterGpuBlock.TooManyMaterials;
             for (int i = 0; i < _count; i++)
-                if ((_state[i] & LiquidBit) != 0 && IsAwake(_state[i])) return "moving liquid";
-            return null;
+                if ((_state[i] & LiquidBit) != 0 && IsAwake(_state[i])) return MatterGpuBlock.Liquid;
+            return MatterGpuBlock.None;
 #endif
         }
+
+        /// <summary>The same in words, or null when it can.</summary>
+        public string? GpuBlocker() => GpuBlock() switch
+        {
+            MatterGpuBlock.None => null,
+            MatterGpuBlock.Failed => GpuError,
+            MatterGpuBlock.FewParticles => "few particles in motion",
+            MatterGpuBlock.ExplosionGas => "explosion gas",
+            MatterGpuBlock.Flows => "jets or wind",
+            MatterGpuBlock.TooManyMaterials => "too many materials",
+            MatterGpuBlock.Liquid => "moving liquid",
+            _ => "OpenCL is not supported on .NET Standard 2.1",
+        };
 
 #if NETSTANDARD2_1
         private bool TryGpuBatch(float left, int maxSteps, out int steps, out double done)
@@ -110,9 +147,17 @@ namespace Artemis.Matter
             public IntPtr Pairs, Info, Ref, Acc, Impact, StrikeOn, StrikeSpeed, Wake, Ctl, Head, Next, Cell, Ignored;
             public readonly GpuParams[] P = new GpuParams[1];
             public readonly int[] Control = new int[4];
+            // What the device holds: the same layout as the packed arrays.
+            public Float4[] MOrg = Array.Empty<Float4>(), MPos = Array.Empty<Float4>(), MVel = Array.Empty<Float4>(), MPrm = Array.Empty<Float4>();
+            public Int4[] MMeta = Array.Empty<Int4>(), MWork = Array.Empty<Int4>(), MBonds = Array.Empty<Int4>();
+            // Particles and bond slots the copy is good for; -1 when it is not.
+            public int HeldN = -1, HeldSlots;
+            public bool[] WasIntegrated = Array.Empty<bool>();
+            public IntPtr Sums;
+            public Float4[] HSums = Array.Empty<Float4>();
             public readonly nuint[] Global = new nuint[1];
             public Float4[] HOrg = Array.Empty<Float4>(), HPos = Array.Empty<Float4>(), HVel = Array.Empty<Float4>(), HPrm = Array.Empty<Float4>();
-            public Float4[] HAcc = Array.Empty<Float4>(), HImpact = Array.Empty<Float4>(), HStrikeSpeed = Array.Empty<Float4>();
+            public Float4[] HImpact = Array.Empty<Float4>(), HStrikeSpeed = Array.Empty<Float4>();
             public Int4[] HMeta = Array.Empty<Int4>(), HWork = Array.Empty<Int4>(), HStrikeOn = Array.Empty<Int4>(), HBonds = Array.Empty<Int4>();
             public int[] HWake = Array.Empty<int>();
             // Which particles the batch integrates, and those the host's joints need after each substep.
@@ -143,12 +188,19 @@ namespace Artemis.Matter
                     while (Table < c * 2) Table <<= 1;
                     Head = Buffer(Table * 4L);
                     HOrg = new Float4[c]; HPos = new Float4[c]; HVel = new Float4[c]; HPrm = new Float4[c];
-                    HAcc = new Float4[c * 3]; HImpact = new Float4[c]; HStrikeSpeed = new Float4[c];
+                    HImpact = new Float4[c]; HStrikeSpeed = new Float4[c];
                     HMeta = new Int4[c]; HWork = new Int4[c]; HStrikeOn = new Int4[c];
                     HWake = new int[c];
                     Integrated = new bool[c]; Listed = new bool[c]; HList = new int[c];
                     HJointPos = new Float4[c]; HJointVel = new Float4[c];
                     List = Buffer(c * 4L); JointPos = Buffer(c * 16L); JointVel = Buffer(c * 16L);
+                    MOrg = new Float4[c]; MPos = new Float4[c]; MVel = new Float4[c]; MPrm = new Float4[c];
+                    MMeta = new Int4[c]; MWork = new Int4[c];
+                    WasIntegrated = new bool[c];
+                    int blocks = (c + SumBlock - 1) / SumBlock;
+                    Sums = Buffer(blocks * 48L);
+                    HSums = new Float4[blocks * 3];
+                    HeldN = -1;
                     Slots = 0;
                 }
                 if (slots > Slots)
@@ -157,6 +209,8 @@ namespace Artemis.Matter
                     Slots = slots;
                     Bonds = Buffer((long)Capacity * Slots * 16);
                     HBonds = new Int4[Capacity * Slots];
+                    MBonds = new Int4[Capacity * Slots];
+                    HeldN = -1;
                 }
                 if (materials > Materials)
                 {
@@ -179,7 +233,7 @@ namespace Artemis.Matter
                 Release(ref Prm); Release(ref Meta); Release(ref Work); Release(ref Ref); Release(ref Acc); Release(ref Impact);
                 Release(ref StrikeOn); Release(ref StrikeSpeed); Release(ref Wake); Release(ref ContactCount); Release(ref Contacts);
                 Release(ref Next); Release(ref Cell); Release(ref Ctl); Release(ref Head); Release(ref Bonds);
-                Release(ref List); Release(ref JointPos); Release(ref JointVel);
+                Release(ref List); Release(ref JointPos); Release(ref JointVel); Release(ref Sums);
                 Capacity = 0; Slots = 0;
             }
 
@@ -191,14 +245,23 @@ namespace Artemis.Matter
             }
         }
 
+        // Particles compared and sent together, and summed together on the device.
+        private const int SendBlock = 256, SumBlock = 256;
+        private const int ChangedBonds = 1, ChangedImpact = 2, ChangedStrikes = 4, ChangedWake = 8;
+
         private GpuState? _gpu;
         private Action<int>? _packChunk;
         private readonly List<(int At, int Index)> _cracks = new List<(int, int)>();
         private readonly List<int> _wakes = new List<int>();
         private readonly int[] _impactEvents = new int[8];
 
+        /// <summary>For tests: compiled instead of the kernels.</summary>
+        internal string? GpuSourceForTests { get; set; }
+
         /// <summary>For tests: the batch with this number fails as if the driver had.</summary>
         internal long GpuFaultAtBatch { get; set; } = -1;
+        /// <summary>For tests: the same, but after the host has stepped the joints within that batch.</summary>
+        internal long GpuFaultInJoints { get; set; } = -1;
 
         private void DisposeGpu()
         {
@@ -216,8 +279,16 @@ namespace Artemis.Matter
                 GpuError = "no OpenCL graphics card";
                 return null;
             }
-            if (!GpuPrograms.TryGetValue(device.Device, out OpenCLRuntime? runtime))
-                GpuPrograms[device.Device] = runtime = new OpenCLRuntime(device, MatterKernels.Source, "-cl-std=CL1.2");
+            OpenCLRuntime? runtime = null;
+            if (GpuSourceForTests != null) runtime = new OpenCLRuntime(device, GpuSourceForTests, "-cl-std=CL1.2");
+            else if (!GpuPrograms.TryGetValue(device.Device, out runtime))
+            {
+                runtime = new OpenCLRuntime(device, MatterKernels.Source, "-cl-std=CL1.2");
+                // All the kernels now: a driver may refuse one only here, and nothing is at stake yet.
+                foreach (string name in new[] { "matter_step", "matter_gather", "matter_scatter", "matter_cells", "matter_contacts", "matter_reduce" })
+                    runtime.Kernel(name);
+                GpuPrograms[device.Device] = runtime;
+            }
             GpuDevice = device.Name;
             return _gpu = new GpuState { Runtime = runtime };
         }
@@ -245,7 +316,9 @@ namespace Artemis.Matter
             }
             catch (Exception e) when (e is OpenCLException || e is DllNotFoundException || e is EntryPointNotFoundException)
             {
-                // Nothing of the batch has reached the host arrays: the processor carries on from there.
+                // Nothing of the batch has reached the host arrays, but for the particles of moving joints:
+                // those go back to what was sent, and the processor carries on from there.
+                if (_gpu != null) UndoJointSteps(_gpu);
                 GpuError = e.Message;
                 _useGpu = false;
                 try { DisposeGpu(); }
@@ -344,7 +417,10 @@ namespace Artemis.Matter
 
             double time = 0;
             for (int s = 0; s < done; s++) time += StepLength(dt, left, count, s);
-            Download(g, n, slots, done);
+            // The state is in the buffers substep done - 1 wrote: from here on those are the first.
+            if ((done & 1) != 0) { (g.PosA, g.PosB) = (g.PosB, g.PosA); (g.VelA, g.VelB) = (g.VelB, g.VelA); }
+            Download(g, n, slots);
+            _jointsOnDevice = 0;
             Apply(g, n, slots, done, StepLength(dt, left, count, done - 1), time, jointsDone);
             executed = done;
             simulated = time;
@@ -382,6 +458,21 @@ namespace Artemis.Matter
             return held;
         }
 
+        private int _jointsOnDevice;
+
+        private void UndoJointSteps(GpuState g)
+        {
+            for (int k = 0; k < _jointsOnDevice; k++)
+            {
+                int i = g.HList[k];
+                Float4 p = g.HPos[i], v = g.HVel[i], o = g.HOrg[i];
+                ref Node node = ref _node[i];
+                node.X = (double)o.X + p.X; node.Y = (double)o.Y + p.Y; node.Z = (double)o.Z + p.Z;
+                node.VX = v.X; node.VY = v.Y; node.VZ = v.Z;
+            }
+            _jointsOnDevice = 0;
+        }
+
         // The host's joints on what the device wrote for their particles, and the result back.
         private void StepJointsOnDevice(GpuState g, int held, bool secondBuffer, float dt)
         {
@@ -397,6 +488,7 @@ namespace Artemis.Matter
                 node.VX = v.X; node.VY = v.Y; node.VZ = v.Z;
             }
             _dt = dt;
+            _jointsOnDevice = held;
             StepJoints(dt);
             for (int k = 0; k < held; k++)
             {
@@ -406,6 +498,7 @@ namespace Artemis.Matter
                 g.HJointPos[k] = new Float4((float)(node.X - o.X), (float)(node.Y - o.Y), (float)(node.Z - o.Z), g.HJointPos[k].W);
                 g.HJointVel[k] = new Float4(node.VX, node.VY, node.VZ, g.HJointVel[k].W);
             }
+            if (GpuBatches == GpuFaultInJoints) throw new OpenCLException("injected fault", -5);
             rt.WriteRange(g.JointPos, g.HJointPos, 0, held);
             rt.WriteRange(g.JointVel, g.HJointVel, 0, held);
             IntPtr scatter = rt.Kernel("matter_scatter");
@@ -427,12 +520,16 @@ namespace Artemis.Matter
         {
             GpuState g = _gpu!;
             int n = _count, end = Math.Min(n, (c + 1) << ChunkShift);
+            // Positions are sent from the nearest point of a grid: it depends on the position alone,
+            // so a particle the host left alone packs to the very bits the device holds.
+            double cell = Math.Pow(2, Math.Ceiling(Math.Log(2 * _h, 2))), perCell = 1 / cell;
             for (int i = c << ChunkShift; i < end; i++)
             {
                 ref Node a = ref _node[i];
-                float ox = (float)a.X, oy = (float)a.Y, oz = (float)a.Z;
+                float ox = (float)(Math.Round(a.X * perCell) * cell), oy = (float)(Math.Round(a.Y * perCell) * cell),
+                    oz = (float)(Math.Round(a.Z * perCell) * cell);
                 g.HOrg[i] = new Float4(ox, oy, oz, _soft[i]);
-                // The origin is the position to float precision; what is left of it, and all motion, is in pos.
+                // What is left of the position, and all motion, is in pos.
                 g.HPos[i] = new Float4((float)(a.X - ox), (float)(a.Y - oy), (float)(a.Z - oz), a.T);
                 int body = _body[i];
                 bool together = body >= 0 && body < _bodies.Count && _bodies[body].Together;
@@ -443,12 +540,7 @@ namespace Artemis.Matter
                 g.HMeta[i] = new Int4 { X = bonds, Y = _uid[i], Z = body, W = _cracked[i] ? -1 : Never };
                 // Z: the substep in which a particle walled in by its bonds was laid bare.
                 g.HWork[i] = new Int4 { X = _quiet[i], Z = Alive(i) && Interior(i) ? Never : -1 };
-                g.HImpact[i] = default;
-                g.HStrikeSpeed[i] = default;
-                g.HStrikeOn[i] = default;
-                g.HWake[i] = 0;
                 g.Integrated[i] = IsAwake(_state[i]);
-                g.HAcc[i] = default; g.HAcc[n + i] = default; g.HAcc[2 * n + i] = default;
                 int first = i * _slots;
                 for (int s = 0; s < bonds; s++)
                 {
@@ -481,18 +573,28 @@ namespace Artemis.Matter
                 BucketMask = g.Table - 1, Ignored = _ignored.Count,
             };
             rt.WriteRange(g.Params, g.P, 0, 1);
-            rt.WriteRange(g.Org, g.HOrg, 0, n);
-            rt.WriteRange(g.PosA, g.HPos, 0, n); rt.WriteRange(g.PosB, g.HPos, 0, n);
-            rt.WriteRange(g.VelA, g.HVel, 0, n); rt.WriteRange(g.VelB, g.HVel, 0, n);
-            rt.WriteRange(g.Prm, g.HPrm, 0, n);
-            rt.WriteRange(g.Meta, g.HMeta, 0, n);
-            rt.WriteRange(g.Work, g.HWork, 0, n);
-            rt.WriteRange(g.Impact, g.HImpact, 0, n);
-            rt.WriteRange(g.StrikeOn, g.HStrikeOn, 0, n);
-            rt.WriteRange(g.StrikeSpeed, g.HStrikeSpeed, 0, n);
-            rt.WriteRange(g.Wake, g.HWake, 0, n);
-            rt.WriteRange(g.Acc, g.HAcc, 0, 3 * n);
-            rt.WriteRange(g.Bonds, g.HBonds, 0, n * slots);
+            bool all = GpuSendAll || g.HeldN != n || g.HeldSlots < slots;
+            (g.HeldN, g.HeldSlots) = (n, all ? slots : g.HeldSlots);
+            // The second buffers hold what the first do for every particle that is not integrated.
+            // One that has just stopped being may differ between them: send it again.
+            for (int i = 0; i < n; i++)
+            {
+                if (g.WasIntegrated[i] && !g.Integrated[i]) g.MPos[i].W = g.MVel[i].W = float.NaN;
+                g.WasIntegrated[i] = g.Integrated[i];
+            }
+            Send(rt, g.Org, g.HOrg, g.MOrg, 0, n, all);
+            Send(rt, g.PosA, g.HPos, g.MPos, 0, n, all, g.PosB);
+            Send(rt, g.VelA, g.HVel, g.MVel, 0, n, all, g.VelB);
+            Send(rt, g.Prm, g.HPrm, g.MPrm, 0, n, all);
+            Send(rt, g.Meta, g.HMeta, g.MMeta, 0, n, all);
+            Send(rt, g.Work, g.HWork, g.MWork, 0, n, all);
+            for (int s = 0; s < slots; s++) Send(rt, g.Bonds, g.HBonds, g.MBonds, s * n, n, all);
+            // What the substeps only add to starts empty.
+            rt.FillInt(g.Impact, 0, 4 * n);
+            rt.FillInt(g.StrikeOn, 0, 4 * n);
+            rt.FillInt(g.StrikeSpeed, 0, 4 * n);
+            rt.FillInt(g.Wake, 0, n);
+            rt.FillInt(g.Acc, 0, 12 * n);
             rt.WriteRange(g.Pairs, _pairs, 0, _pairs.Length);
             var info = new GpuInfo[_used.Count];
             for (int m = 0; m < info.Length; m++)
@@ -545,24 +647,78 @@ namespace Artemis.Matter
             for (int k = 0; k < a.Length; k++) g.Runtime.SetArg(step, k, a[k]);
         }
 
-        private void Download(GpuState g, int n, int slots, int done)
+        private static ReadOnlySpan<byte> Bytes<T>(T[] data, int start, int count) where T : unmanaged =>
+            MemoryMarshal.AsBytes(new ReadOnlySpan<T>(data, start, count));
+
+        // Sends the blocks of n values from offset that differ from what the device holds, neighbouring
+        // ones together, and notes that it holds them now.
+        private void Send<T>(OpenCLRuntime rt, IntPtr buffer, T[] now, T[] held, int offset, int n, bool all, IntPtr second = default)
+            where T : unmanaged
+        {
+            int from = -1;
+            for (int at = 0; ; at += SendBlock)
+            {
+                bool differs = at < n
+                    && (all || !Bytes(now, offset + at, Math.Min(SendBlock, n - at)).SequenceEqual(Bytes(held, offset + at, Math.Min(SendBlock, n - at))));
+                if (differs && from < 0) from = at;
+                else if (!differs && from >= 0)
+                {
+                    int count = Math.Min(at, n) - from;
+                    Array.Copy(now, offset + from, held, offset + from, count);
+                    rt.WriteRange(buffer, held, offset + from, count);
+                    if (second != default) rt.WriteRange(second, held, offset + from, count);
+                    GpuBytesSent += count * (long)Bytes(held, 0, 1).Length * (second != default ? 2 : 1);
+                    from = -1;
+                }
+                if (at >= n) break;
+            }
+        }
+
+        private void Read<T>(OpenCLRuntime rt, IntPtr buffer, T[] data, int count) where T : unmanaged
+        {
+            rt.ReadRange(buffer, data, 0, count);
+            GpuBytesRead += count * (long)Bytes(data, 0, 1).Length;
+        }
+
+        // Positions, velocities and the counters of every particle; the rest only if a substep
+        // said it wrote it.
+        private void Download(GpuState g, int n, int slots)
         {
             OpenCLRuntime rt = g.Runtime;
-            rt.ReadRange((done & 1) == 0 ? g.PosA : g.PosB, g.HPos, 0, n);
-            rt.ReadRange((done & 1) == 0 ? g.VelA : g.VelB, g.HVel, 0, n);
-            rt.ReadRange(g.Work, g.HWork, 0, n);
-            rt.ReadRange(g.Meta, g.HMeta, 0, n);
-            rt.ReadRange(g.Wake, g.HWake, 0, n);
-            rt.ReadRange(g.Acc, g.HAcc, 0, 3 * n);
-            rt.ReadRange(g.Impact, g.HImpact, 0, n);
-            if (_anySized)
+            int changed = g.Control[2];
+            Read(rt, g.PosA, g.MPos, n);
+            Read(rt, g.VelA, g.MVel, n);
+            Read(rt, g.Work, g.MWork, n);
+            if ((changed & ChangedBonds) != 0)
             {
-                rt.ReadRange(g.StrikeOn, g.HStrikeOn, 0, n);
-                rt.ReadRange(g.StrikeSpeed, g.HStrikeSpeed, 0, n);
+                Read(rt, g.Meta, g.MMeta, n);
+                Read(rt, g.Bonds, g.MBonds, n * slots);
             }
-            bool bonds = false;
-            for (int i = 0; i < n && !bonds; i++) bonds = (g.HWork[i].Y & (FlagBroke | FlagChanged)) != 0;
-            if (bonds) rt.ReadRange(g.Bonds, g.HBonds, 0, n * slots);
+            if ((changed & ChangedImpact) != 0) Read(rt, g.Impact, g.HImpact, n);
+            else Array.Clear(g.HImpact, 0, n);
+            if ((changed & ChangedStrikes) != 0)
+            {
+                Read(rt, g.StrikeOn, g.HStrikeOn, n);
+                Read(rt, g.StrikeSpeed, g.HStrikeSpeed, n);
+            }
+            else Array.Clear(g.HStrikeSpeed, 0, n);
+            if ((changed & ChangedWake) != 0) Read(rt, g.Wake, g.HWake, n);
+            else Array.Clear(g.HWake, 0, n);
+
+            // The impulses, for the ledger, are added up on the device.
+            int blocks = (n + SumBlock - 1) / SumBlock;
+            IntPtr reduce = rt.Kernel("matter_reduce");
+            rt.SetArg(reduce, 0, g.Acc); rt.SetArg(reduce, 1, g.Sums); rt.SetArg(reduce, 2, n);
+            g.Global[0] = (nuint)(3 * blocks);
+            rt.Launch(reduce, g.Global);
+            Read(rt, g.Sums, g.HSums, 3 * blocks);
+            for (int b = 0; b < blocks; b++)
+            {
+                Float4 bounds = g.HSums[3 * b], supports = g.HSums[3 * b + 1], drag = g.HSums[3 * b + 2];
+                _ledger.ImpulseBounds.Add(bounds.X, bounds.Y, bounds.Z);
+                _ledger.ImpulseSupports.Add(supports.X, supports.Y, supports.Z);
+                _ledger.ImpulseDrag.Add(drag.X, drag.Y, drag.Z);
+            }
         }
 
         // Takes the result of a batch and does what the host does after a substep.
@@ -597,25 +753,21 @@ namespace Artemis.Matter
                 for (int i = c << ChunkShift; i < end; i++)
                 {
                     if (!g.Integrated[i]) continue;
-                    Float4 p = g.HPos[i], v = g.HVel[i], o = g.HOrg[i];
+                    Float4 p = g.MPos[i], v = g.MVel[i], o = g.HOrg[i];
                     ref Node node = ref _node[i];
                     node.X = (double)o.X + p.X; node.Y = (double)o.Y + p.Y; node.Z = (double)o.Z + p.Z;
                     node.T = p.W; node.VX = v.X; node.VY = v.Y; node.VZ = v.Z;
                     _next[i] = node;
                     float speed2 = v.X * v.X + v.Y * v.Y + v.Z * v.Z;
                     if (speed2 > q.MaxSpeed2) q.MaxSpeed2 = speed2;
-                    _quiet[i] = g.HWork[i].X;
+                    _quiet[i] = g.MWork[i].X;
 
                     double mass = _mass[i];
                     q.GX += mass * gravity.X * time; q.GY += mass * gravity.Y * time; q.GZ += mass * gravity.Z * time;
-                    Float4 bounds = g.HAcc[i], supports = g.HAcc[n + i], drag = g.HAcc[2 * n + i];
-                    q.BX += bounds.X; q.BY += bounds.Y; q.BZ += bounds.Z;
-                    q.SX += supports.X; q.SY += supports.Y; q.SZ += supports.Z;
-                    q.DX += drag.X; q.DY += drag.Y; q.DZ += drag.Z;
 
-                    int flags = g.HWork[i].Y;
+                    int flags = g.MWork[i].Y;
                     if ((flags & (FlagBroke | FlagChanged)) != 0) TakeBonds(g, n, i, flags, q);
-                    int crackAt = g.HMeta[i].W;
+                    int crackAt = g.MMeta[i].W;
                     if (crackAt >= 0 && crackAt != Never) _cracks.Add((crackAt, i));
                     if ((flags & FlagKill) != 0) q.Kill.Add(i);
                     if ((flags & FlagTrigger) != 0) q.Trigger.Add(i);
@@ -690,7 +842,7 @@ namespace Artemis.Matter
             bool broke = false;
             for (int s = 0; s < _nBonds[i]; s++)
             {
-                Int4 slot = g.HBonds[s * n + i];
+                Int4 slot = g.MBonds[s * n + i];
                 ref Bond b = ref _bonds[first + s];
                 float rest = BitConverter.Int32BitsToSingle(slot.Y), plastic = BitConverter.Int32BitsToSingle(slot.W);
                 if (b.J == slot.X && b.Rest == rest && b.Plastic == plastic) continue;

@@ -49,6 +49,12 @@ typedef struct { float restitution, trigger, notch; int flags; } Info;
 #define SLEEP 8
 #define CHANGED 16
 
+/* Bits of ctl[2]: what the substeps wrote that the host must read back. */
+#define CHANGED_BONDS 1
+#define CHANGED_IMPACT 2
+#define CHANGED_STRIKES 4
+#define CHANGED_WAKE 8
+
 #define SLEEP_SPEED 0.03f
 #define STRIKE_SPEED 2.0f
 #define STRIKES 4
@@ -138,6 +144,7 @@ static void contact(int i, int j, __global const Params* P, __global const float
         if (-vn > 30.0f && uid < meta[j].y && ((uid + step) & 7) == 0 && -vn > impact[i].x)
         {
             int spark = -vn > 150.0f && (fa & METAL) != 0 && (fb & METAL) != 0;
+            if (!(impact[i].x > 0)) atomic_or(ctl + 2, CHANGED_IMPACT);
             impact[i] = (float4)(-vn, (float)j, spark ? 1.0f : 0.0f, 0);
         }
         if (P->sized && vn < 0 && sizeA > 0 && sizeB == 0 && (fa & HARD) != 0)
@@ -149,6 +156,7 @@ static void contact(int i, int j, __global const Params* P, __global const float
                 ((__global int*)(strikeOn + i))[*strikes] = j;
                 ((__global float*)(strikeSpeed + i))[*strikes] = blow;
                 (*strikes)++;
+                atomic_or(ctl + 2, CHANGED_STRIKES);
                 atomic_min(ctl, step);
             }
         }
@@ -178,7 +186,7 @@ static void contact(int i, int j, __global const Params* P, __global const float
     if ((sb & SKIP) != 0)
     {
         s->sx += px * dt; s->sy += py * dt; s->sz += pz * dt;
-        if (moving && push != 0 && (sb & SLEEPING) != 0) { wake[j] = 1; atomic_min(ctl, step); }
+        if (moving && push != 0 && (sb & SLEEPING) != 0) { wake[j] = 1; atomic_or(ctl + 2, CHANGED_WAKE); atomic_min(ctl, step); }
     }
 }
 
@@ -326,12 +334,14 @@ __kernel void matter_step(__global const Params* P, __global const float4* org,
             {
                 bonds[at] = (int4)(~j, as_int(newRest), slot.z, as_int(plastic));
                 brokeNow = 1;
-                if ((sb & SKIP) != 0) { wake[j] = 1; atomic_min(ctl, step); }
+                atomic_or(ctl + 2, CHANGED_BONDS);
+                if ((sb & SKIP) != 0) { wake[j] = 1; atomic_or(ctl + 2, CHANGED_WAKE); atomic_min(ctl, step); }
                 continue;
             }
             if (newRest != b.y || plastic != b.w)
             {
                 bonds[at] = (int4)(j, as_int(newRest), slot.z, as_int(plastic));
+                if (!(work[i].y & CHANGED)) atomic_or(ctl + 2, CHANGED_BONDS);
                 work[i].y |= CHANGED;
                 rest = newRest;
             }
@@ -348,7 +358,7 @@ __kernel void matter_step(__global const Params* P, __global const float4* org,
         if ((sb & SKIP) != 0)
         {
             s.sx += px * dt; s.sy += py * dt; s.sz += pz * dt;
-            if (moving && (sb & SLEEPING) != 0) { wake[j] = 1; atomic_min(ctl, step); }
+            if (moving && (sb & SLEEPING) != 0) { wake[j] = 1; atomic_or(ctl + 2, CHANGED_WAKE); atomic_min(ctl, step); }
         }
     }
 
@@ -491,6 +501,17 @@ __kernel void matter_scatter(__global const int* list, __global const float4* in
     int k = get_global_id(0);
     pos[list[k]] = inPos[k];
     vel[list[k]] = inVel[k];
+}
+
+/* Impulses of the particles added up in blocks, each in index order: work item 3 b + c sums
+   the c-th kind over block b. */
+__kernel void matter_reduce(__global const float4* acc, __global float4* sums, int n)
+{
+    int g = get_global_id(0);
+    int block = g / 3, kind = g % 3;
+    float4 sum = (float4)(0, 0, 0, 0);
+    for (int i = block * 256; i < min(n, block * 256 + 256); i++) sum += acc[kind * n + i];
+    if (block * 256 < n) sums[g] = sum;
 }
 
 static int bucketOf(int x, int y, int z, int mask)
