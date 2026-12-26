@@ -20,16 +20,107 @@ public class ReactorTests
         }
     }
 
+    // Real CANDU reactors gain 10 to 15 mk when the coolant boils away, the RBMK of 1986 some 4 to 5 beta.
     [Fact]
-    public void GraphiteVoidCoefficientIsPositiveAndHeavyWatersIsNegative()
+    public void VoidAddsReactivityToBothAndFarMoreToGraphite()
     {
-        var graphite = ReactorPlant.Graphite();
-        var heavy = ReactorPlant.HeavyWater();
-        double beforeG = graphite.Reactivity(), beforeH = heavy.Reactivity();
-        graphite.VoidFraction = 0.8;
-        heavy.VoidFraction = 0.8;
-        Assert.True(graphite.Reactivity() > beforeG);
-        Assert.True(heavy.Reactivity() < beforeH);
+        double Gain(ReactorPlant p)
+        {
+            double before = p.Reactivity();
+            p.VoidFraction = 1;
+            return p.Reactivity() - before;
+        }
+        double graphite = Gain(ReactorPlant.Graphite()), heavy = Gain(ReactorPlant.HeavyWater());
+        Assert.InRange(heavy, 0.010, 0.015);
+        Assert.InRange(graphite, 0.02, 0.035);
+    }
+
+    [Fact]
+    public void ASmallMoveOfTheRodsFindsANewEquilibrium()
+    {
+        var up = ReactorPlant.Graphite();
+        up.SetRods(0.50);
+        up.Step(60);
+        Assert.InRange(up.PowerFraction, 1.1, 1.5);
+        double then = up.PowerFraction;
+        up.Step(20);
+        Assert.InRange(up.PowerFraction / then, 0.95, 1.05);
+        Assert.Equal(0, up.ExplosionCount);
+        foreach (var plant in new[] { ReactorPlant.Graphite(), ReactorPlant.HeavyWater() })
+        {
+            plant.SetRods(0.60);
+            plant.Step(60);
+            Assert.InRange(plant.PowerFraction, 0.4, 0.9);
+        }
+    }
+
+    [Fact]
+    public void ProtectionSavesBothFromALostPumpAndItsAbsenceNeither()
+    {
+        foreach (var plant in new[] { ReactorPlant.Graphite(), ReactorPlant.HeavyWater() })
+        {
+            var unprotected = plant.Clone();
+            plant.Protection = true;
+            unprotected.Protection = false;
+            plant.SetPump(0);
+            unprotected.SetPump(0);
+            plant.Step(200);
+            unprotected.Step(30);
+            Assert.True(plant.Scrammed && plant.Tripped);
+            Assert.False(plant.PressureRuptured);
+            Assert.True(plant.CladdingDamage < 0.01, $"{plant.Moderator} {plant.CladdingDamage}");
+            Assert.True(plant.FuelTemperatureK < 800);
+            Assert.True(unprotected.Exploded);
+        }
+        Assert.False(ReactorPlant.Graphite().Protection);
+        Assert.True(ReactorPlant.HeavyWater().Protection);
+    }
+
+    [Fact]
+    public void TheSlowRodsOfGraphiteMustGoInAtOnce()
+    {
+        ReactorPlant ScramAfter(ReactorPlant p, double seconds)
+        {
+            p.Protection = false;
+            p.SetPump(0);
+            p.Step(seconds);
+            p.Scram();
+            p.Step(60);
+            return p;
+        }
+        Assert.False(ScramAfter(ReactorPlant.Graphite(), 3).Exploded);
+        Assert.True(ScramAfter(ReactorPlant.Graphite(), 5).Exploded);
+        Assert.False(ScramAfter(ReactorPlant.HeavyWater(), 5).PressureRuptured);
+    }
+
+    [Fact]
+    public void AfterTheExplosionNothingIsGeneratedAndTheFuelStaysInBounds()
+    {
+        var plant = ReactorPlant.Graphite();
+        plant.SetPump(0);
+        plant.Step(15);
+        Assert.True(plant.Exploded);
+        Assert.True(plant.PowerFraction < 0.001, $"power {plant.PowerFraction}");
+        Assert.Equal(0, plant.ElectricPowerMW);
+        plant.SetPump(1);
+        plant.Step(300);
+        Assert.True(plant.PowerFraction < 1e-6);
+        Assert.InRange(plant.PeakFuelTemperatureK, 2000, 3000);
+        Assert.InRange(plant.FuelTemperatureK, 293, 2600);
+    }
+
+    [Fact]
+    public void ABrokenCoreIsNoReactorButDoesNotBlowUpByItself()
+    {
+        var plant = ReactorPlant.HeavyWater();
+        plant.Destroy();
+        plant.Step(20);
+        Assert.True(plant.Wrecked);
+        Assert.False(plant.ExplosionPending);
+        Assert.True(plant.PowerFraction < 1e-6 && plant.ReleaseFraction > 0.1);
+        Assert.Contains("destroyed", plant.Status.En);
+        plant.Reset();
+        Assert.False(plant.Wrecked || plant.Exploded);
     }
 
     [Fact]
@@ -45,26 +136,6 @@ public class ReactorTests
         Assert.True(plant.MeltFraction >= 0.25);
         Assert.True(plant.ReleaseFraction > 0.3);
         Assert.True(plant.ReleasedActivityBq > 1e17);
-    }
-
-    [Fact]
-    public void HeavyWaterWithTheSameFaultSlowsDownAndNeedsTheRodsOutToMelt()
-    {
-        var safe = ReactorPlant.HeavyWater();
-        safe.SetPump(0);
-        safe.Step(25);
-        Assert.False(safe.Meltdown);
-        Assert.False(safe.Exploded);
-        Assert.True(safe.PowerFraction < 0.25, $"power fell only to {safe.PowerFraction:0.00}");
-        Assert.True(safe.FuelTemperatureK < 1000);
-
-        var hurt = ReactorPlant.HeavyWater();
-        hurt.SetPump(0);
-        hurt.SetRods(0);
-        hurt.Step(30);
-        Assert.True(hurt.Meltdown);
-        Assert.True(hurt.Exploded);
-        Assert.True(hurt.PeakFuelTemperatureK > 1500);
     }
 
     [Fact]
