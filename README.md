@@ -43,6 +43,7 @@ A high-performance, multi-threaded physics engine for C# with GPU acceleration, 
 - [Rendering & Ray Tracing](#rendering--ray-tracing)
 - [GPU Acceleration](#gpu-acceleration)
 - [Materials](#materials)
+- [Nuclear reactors](#nuclear-reactors)
 - [Performance Optimization](#performance-optimization)
 - [Advanced 2D Systems](#advanced-2d-systems)
 - [Advanced Topics](#advanced-topics)
@@ -991,6 +992,36 @@ ReadOnlySpan<float> x = world.X;       // also Y, Z, VX.., Temperature, Damage, 
 ```bash
 MATTER_BENCH=1 dotnet test tests/Artemis.Tests -c Release --filter FullyQualifiedName~MatterBenchmarks --logger "console;verbosity=detailed"
 ```
+
+### Nuclear reactors
+
+`Artemis.Nuclear.ReactorPlant` is a small, deterministic teaching model of a thermal reactor: point
+kinetics with one delayed-neutron group, moving control rods, pump and coolant flow, void and
+fuel-temperature reactivity, xenon poisoning, decay heat, cladding oxidation, hydrogen, fuel
+melting and pressure-boundary failure. It has no dependency on `MatterWorld`, so it can be stepped
+in a simulation tick or tested on its own.
+
+```csharp
+using Artemis.Nuclear;
+
+var reactor = ReactorPlant.Graphite();     // or ReactorPlant.HeavyWater()
+reactor.SetPump(0);                        // stop the coolant pump
+reactor.Step(12);
+
+Console.WriteLine(reactor.Status.En);      // "exploded · meltdown"
+Console.WriteLine(reactor.PeakPowerFraction);
+Console.WriteLine(reactor.ReleaseFraction); // part of the fission-product inventory released
+```
+
+The graphite design has a positive void coefficient and a short positive scram transient at low
+power; the heavy-water design has a negative void coefficient, so the same loss of pump slows it
+down. Bring the heavy-water design to meltdown by also withdrawing the rods. Both models expose
+their live state, and `Clone()` gives an independent copy for save/restore or parallel trials.
+
+This is not an engineering plant simulator: coefficients and time constants (especially xenon and
+decay heat) are simplified for interactive use. A test covers steady full power, feedback, SCRAM,
+xenon build-up, the graphite loss-of-pump accident and the heavy-water alternative in
+`tests/Artemis.Tests/ReactorTests.cs`.
 
 ## Modifiers
 
