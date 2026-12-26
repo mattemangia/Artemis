@@ -19,9 +19,11 @@ namespace Artemis.Nuclear
     /// hydrogen, fuel melting and loss of containment.
     ///
     /// It is a teaching model, not a plant simulator: coefficients are simplified and the water
-    /// inventory is represented by one effective heat capacity. The graphite model has a positive
-    /// void coefficient and a positive scram transient at low power; heavy water has a negative
-    /// void coefficient and needs more control-rod withdrawal to overheat when the pump stops.
+    /// inventory is represented by one effective heat capacity. Both designs gain reactivity when their
+    /// light- or heavy-water coolant boils away, the graphite one far more. What tells them apart is the
+    /// way they stop: the heavy-water design has fast independent shutdown systems that act by
+    /// themselves, the graphite one (as it was in 1986) slow rods with a positive transient at low
+    /// power, and protection that can be, and here starts, switched off.
     /// </summary>
     public sealed class ReactorPlant
     {
@@ -44,15 +46,19 @@ namespace Artemis.Nuclear
         public double NominalVoidFraction { get; set; } = 0.06;
         public double RodWorth { get; set; } = 0.03;
         public double VoidWorth { get; set; } = 0.012;
-        public double FuelReactivityPerK { get; set; } = -1.6e-6;
+        public double FuelReactivityPerK { get; set; } = -1.5e-5;
         public double XenonWorth { get; set; } = 0.004;
-        public double GraphiteFireBonusMW { get; set; } = 1800;
+        public double GraphiteFireBonusMW { get; set; } = 150;
 
         public double Beta { get; set; } = 0.0065;
         public double DelayedDecayPerSecond { get; set; } = 0.08;
         public double PromptGenerationSeconds { get; set; } = 0.008;
         public double RodSpeedPerSecond { get; set; } = 0.06;
         public double ScramSpeedPerSecond { get; set; } = 0.45;
+        /// <summary>Absorbers that only an emergency shutdown brings in, in Δk/k.</summary>
+        public double ShutdownWorth { get; set; }
+        /// <summary>Share of the full flow that goes on by convection with the pump stopped, while the circuit holds.</summary>
+        public double NaturalCirculation { get; set; } = 0.04;
         public double PumpResponsePerSecond { get; set; } = 0.45;
         public double DecayYield { get; set; } = 0.07;
         public double DecayTimeConstantSeconds { get; set; } = 45;
@@ -93,6 +99,16 @@ namespace Artemis.Nuclear
         public double PumpCommand { get; set; } = 1;
         public double CoolantFlow { get; set; } = 1;
         public bool Scrammed { get; set; }
+        /// <summary>Automatic protection: shuts the reactor down by itself on too much power, pressure or fuel heat, or too little flow.</summary>
+        public bool Protection { get; set; }
+        /// <summary>The last shutdown was the protection's and not the operator's.</summary>
+        public bool Tripped { get; set; }
+        /// <summary>How much of <see cref="ShutdownWorth"/> is in, 0..1.</summary>
+        public double ShutdownRods { get; set; }
+        /// <summary>When the circuit burst; the hydrogen needs a little longer to gather and mix with air, as at Chernobyl.</summary>
+        public double RupturedAt { get; set; }
+        /// <summary>The core was broken up from outside, by a blast or a blow.</summary>
+        public bool Wrecked { get; set; }
         /// <summary>Short positive reactivity of an RBMK scram caused by the graphite displacer tips.</summary>
         public double ScramPulse { get; set; }
 
@@ -123,7 +139,9 @@ namespace Artemis.Nuclear
 
         public double ThermalPowerMW => RatedThermalPowerMW *
             Math.Max(0, (1 - DecayYield) * PowerFraction + DecayHeatFraction + GraphiteFire * GraphiteFireBonusMW / RatedThermalPowerMW);
-        public double ElectricPowerMW => RatedThermalPowerMW * (1 - DecayYield) * PowerFraction * NominalElectricalEfficiency;
+        /// <summary>The turbine takes little more than its rated steam, and trips with the reactor or a broken circuit.</summary>
+        public double ElectricPowerMW => Scrammed || PressureRuptured || Exploded ? 0
+            : RatedThermalPowerMW * (1 - DecayYield) * Math.Min(PowerFraction, 1.05) * NominalElectricalEfficiency;
         public double ReactivityDollars => LastReactivity / Beta;
         public double CoreDamage => Math.Max(CladdingDamage, MeltFraction);
         public double ReleasedActivityBq => CoreInventoryBq * ReleaseFraction;
@@ -137,14 +155,15 @@ namespace Artemis.Nuclear
         {
             get
             {
+                if (Wrecked) return ("nocciolo distrutto", "core destroyed");
                 if (Exploded) return ("esploso · meltdown", "exploded · meltdown");
                 if (Meltdown) return ("meltdown in corso", "meltdown in progress");
                 if (CladdingDamage > 0.05 || FuelTemperatureK > 1600) return ("nocciolo danneggiato", "core damaged");
+                if (LastReactivity > Beta) return ("criticità immediata", "prompt critical");
                 if (FuelTemperatureK > 1150) return ("surriscaldamento", "overheating");
                 if (PressureRuptured) return ("perdita di pressione", "pressure boundary lost");
                 if (Scrammed) return ("arresto d'emergenza", "emergency shutdown");
                 if (PowerFraction < 0.03) return ("spento · calore residuo", "shut down · decay heat");
-                if (LastReactivity > Beta) return ("criticità rapida", "prompt critical");
                 if (PowerFraction > 1.25) return ("potenza in salita", "power rising");
                 return ("critico · produzione", "critical · generating");
             }
@@ -168,9 +187,11 @@ namespace Artemis.Nuclear
                 NominalPressureMPa = 7,
                 RupturePressureMPa = 13.5,
                 RodWorth = 0.03,
-                VoidWorth = 0.012,
-                FuelReactivityPerK = -1.6e-6,
-                GraphiteFireBonusMW = 1800,
+                VoidWorth = 0.025,
+                ScramSpeedPerSecond = 0.06,
+                ShutdownWorth = 0.022,
+                FuelReactivityPerK = -1.5e-5,
+                GraphiteFireBonusMW = 150,
             };
             plant.Reset();
             return plant;
@@ -188,12 +209,16 @@ namespace Artemis.Nuclear
                 NominalFuelTemperatureK = 850,
                 NominalCoolantTemperatureK = 580,
                 CoolantInletTemperatureK = 550,
-                BoilingPointK = 585,
-                NominalPressureMPa = 10,
-                RupturePressureMPa = 15.5,
+                BoilingPointK = 592,
+                NominalPressureMPa = 11,
+                RupturePressureMPa = 16.5,
                 RodWorth = 0.03,
-                VoidWorth = -0.01,
-                FuelReactivityPerK = -2.2e-6,
+                VoidWorth = 0.011,
+                HydrogenExplosionKg = 15,
+                ScramSpeedPerSecond = 0.7,
+                ShutdownWorth = 0.05,
+                Protection = true,
+                FuelReactivityPerK = -1e-5,
                 GraphiteFireBonusMW = 0,
             };
             plant.Reset();
@@ -217,12 +242,12 @@ namespace Artemis.Nuclear
             Iodine = Xenon = 1;
             RodInsertion = RodTarget = InitialRodInsertion;
             PumpCommand = CoolantFlow = InitialPump;
-            Scrammed = false;
-            ScramPulse = 0;
+            Scrammed = Tripped = Wrecked = false;
+            ScramPulse = ShutdownRods = 0;
             LastReactivity = 0;
             CladdingDamage = MeltFraction = HydrogenKg = GraphiteFire = ReleaseFraction = 0;
             PressureRuptured = ContainmentBreached = Meltdown = Exploded = false;
-            TimeInMeltdown = 0;
+            TimeInMeltdown = RupturedAt = 0;
             SteamExplosionCount = ExplosionCount = 0;
             ExplosionPending = false;
             PendingExplosionKgTNT = 0;
@@ -251,6 +276,27 @@ namespace Artemis.Nuclear
                 ScramPulse = 0.0045;
         }
 
+        /// <summary>The core has been broken up from outside: the chain reaction ends and what it held is open to the air.</summary>
+        public void Destroy(double released = 0.2)
+        {
+            if (Exploded) return;
+            Exploded = Wrecked = PressureRuptured = ContainmentBreached = true;
+            ReleaseFraction = Math.Min(1, ReleaseFraction + Math.Max(0, released));
+            HydrogenKg = 0;
+            PressureMPa = 0.1;
+        }
+
+        private void Protect()
+        {
+            if (!Protection || Scrammed || Exploded) return;
+            if (PowerFraction > 1.2 || PressureMPa > 1.15 * NominalPressureMPa
+                || FuelTemperatureK > NominalFuelTemperatureK + 200 || (PowerFraction > 0.1 && CoolantFlow < 0.7 * InitialPump))
+            {
+                Scram();
+                Tripped = true;
+            }
+        }
+
         /// <summary>Reactivity from the control and feedback terms, in Δk/k, at the present state.</summary>
         public double Reactivity()
         {
@@ -259,7 +305,7 @@ namespace Artemis.Nuclear
             double voidTerm = VoidWorth * (VoidFraction - NominalVoidFraction) / voidSpan;
             double temperature = FuelReactivityPerK * (FuelTemperatureK - NominalFuelTemperatureK);
             double xenon = -XenonWorth * (Xenon - 1);
-            return rod + voidTerm + temperature + xenon + ScramPulse;
+            return rod + voidTerm + temperature + xenon + ScramPulse - ShutdownWorth * ShutdownRods;
         }
 
         // ------------------------------------------------------------ simulation
@@ -280,6 +326,7 @@ namespace Artemis.Nuclear
         private void StepOnce(double h)
         {
             TimeSeconds += h;
+            Protect();
 
             // The rods and the pump move at finite speed.
             double wanted = Scrammed ? 1 : RodTarget;
@@ -289,11 +336,18 @@ namespace Artemis.Nuclear
             double flowChange = PumpCommand - CoolantFlow;
             CoolantFlow += Math.Sign(flowChange) * Math.Min(Math.Abs(flowChange), PumpResponsePerSecond * h);
 
+            if (Scrammed) ShutdownRods = Math.Min(1, ShutdownRods + ScramSpeedPerSecond * h);
+            // With the circuit open the pump pushes the water out, and with the core gone there is nothing to push it through.
+            double flow = Exploded ? 0 : PressureRuptured ? 0.3 * CoolantFlow : Math.Max(CoolantFlow, NaturalCirculation);
+
             double lambda = DelayedDecayPerSecond, beta = Beta, prompt = PromptGenerationSeconds;
             ScramPulse *= Math.Exp(-h / 1.5);
             double rho = Math.Max(-0.12, Math.Min(0.08, Reactivity()));
+            // A core that has flown apart is no longer a reactor.
+            if (Exploded) rho = -0.12;
+            // The steam burst has already thrown the channels out of place: within a second it cannot stay critical.
+            else if (PressureRuptured) rho -= 0.12 * Math.Min(1, (TimeSeconds - RupturedAt) / 0.8);
             LastReactivity = rho;
-            if (Exploded) rho = Math.Min(rho, -0.05);
 
             // Implicit Euler for the two coupled kinetic equations; stable at the step sizes used here.
             double a = 1 - h * (rho - beta) / prompt;
@@ -312,6 +366,11 @@ namespace Artemis.Nuclear
             }
             PowerFraction = Math.Max(0, Math.Min(MaximumPowerFraction, newPower));
             Precursor = Math.Max(0, Math.Min(MaximumPowerFraction * beta / (prompt * lambda), newPrecursors));
+            if (Exploded)
+            {
+                PowerFraction *= Math.Exp(-h / 0.3);
+                Precursor *= Math.Exp(-h / 0.3);
+            }
             PeakPowerFraction = Math.Max(PeakPowerFraction, PowerFraction);
 
             // Decay heat follows the fission power with a short, game-friendly time constant.
@@ -328,11 +387,16 @@ namespace Artemis.Nuclear
                 thermal += GraphiteFire * GraphiteFireBonusMW / RatedThermalPowerMW;
             double heatMW = thermal * RatedThermalPowerMW;
             double transferMW = transferPerK * (FuelTemperatureK - CoolantTemperatureK) * (1 - 0.3 * voidSeverity);
-            double removedMW = CoolantFlow > 0
-                ? removalPerK * CoolantFlow * Math.Max(0, CoolantTemperatureK - CoolantInletTemperatureK) * (1 - 0.35 * voidSeverity)
+            // Fuel in the open cools by radiation and by the air.
+            // Steam rushing out cools bare fuel poorly.
+            if (PressureRuptured) transferMW *= 0.15;
+            if (Exploded) transferMW = 0.07 * RatedThermalPowerMW * Math.Pow(FuelTemperatureK / 2400, 4);
+            double removedMW = flow > 0
+                ? removalPerK * flow * Math.Max(0, CoolantTemperatureK - CoolantInletTemperatureK) * (1 - 0.35 * voidSeverity)
                 : 0;
             FuelTemperatureK += h * (heatMW - transferMW) / FuelHeatCapacityMJPerK;
-            CoolantTemperatureK += h * (transferMW - removedMW) / (CoolantHeatCapacityMJPerK * (1 + 7 * voidSeverity));
+            if (Exploded) CoolantTemperatureK += (373 - CoolantTemperatureK) * Math.Min(1, h / 5);
+            else CoolantTemperatureK += h * (transferMW - removedMW) / (CoolantHeatCapacityMJPerK * (1 + 7 * voidSeverity));
             FuelTemperatureK = Math.Max(293, Math.Min(4500, FuelTemperatureK));
             PeakFuelTemperatureK = Math.Max(PeakFuelTemperatureK, FuelTemperatureK);
             CoolantTemperatureK = Math.Max(293, Math.Min(4500, CoolantTemperatureK));
@@ -340,6 +404,8 @@ namespace Artemis.Nuclear
             // Steam voids respond to the coolant passing its boiling point; the pump strips some of them.
             double superheat = Math.Max(0, Math.Min(1, (CoolantTemperatureK - BoilingPointK) / 35));
             double voidTarget = NominalVoidFraction + (1 - NominalVoidFraction) * superheat * (1 - 0.25 * CoolantFlow);
+            // Without pressure the water flashes to steam.
+            if (PressureRuptured) voidTarget = 1;
             VoidFraction += (voidTarget - VoidFraction) * Math.Min(1, h * (0.8 + 0.4 * CoolantFlow));
             VoidFraction = Math.Max(0, Math.Min(1, VoidFraction));
 
@@ -365,6 +431,8 @@ namespace Artemis.Nuclear
                 double increase = Math.Min(1 - CladdingDamage, h * 0.0025 * Math.Exp(Math.Min(8, (FuelTemperatureK - 1150) / 170)));
                 CladdingDamage += increase;
                 HydrogenKg = Math.Min(100, HydrogenKg + increase * 40);
+                // Zirconium burning in steam gives off some 150 MJ for each kilogram of hydrogen.
+                FuelTemperatureK = Math.Min(4500, FuelTemperatureK + increase * 40 * 150 / FuelHeatCapacityMJPerK);
             }
 
             if (Moderator == ReactorModerator.Graphite)
@@ -386,6 +454,7 @@ namespace Artemis.Nuclear
             if (!PressureRuptured && PressureMPa >= RupturePressureMPa)
             {
                 PressureRuptured = ContainmentBreached = true;
+                RupturedAt = TimeSeconds;
                 SteamExplosionCount++;
                 ExplosionCount++;
                 ExplosionPending = true;
@@ -396,7 +465,8 @@ namespace Artemis.Nuclear
                 GraphiteFire = Math.Max(GraphiteFire, Moderator == ReactorModerator.Graphite ? 0.25 : 0);
             }
 
-            if (!Exploded && FuelTemperatureK > 1100 && HydrogenKg >= HydrogenExplosionKg)
+            if (!Exploded && FuelTemperatureK > 1100 && HydrogenKg >= HydrogenExplosionKg
+                && (!PressureRuptured || TimeSeconds - RupturedAt > 1))
             {
                 Exploded = true;
                 Meltdown = true;
