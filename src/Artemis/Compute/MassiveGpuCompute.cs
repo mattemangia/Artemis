@@ -63,9 +63,9 @@ namespace Artemis.Compute
                 var device = OpenCL.SelectDevice(allowCpuDevice);
                 if (device == null)
                 {
-                    InitializationError = OpenCL.IsAvailable
+                    InitializationError = OpenCL.Refusal ?? (OpenCL.IsAvailable
                         ? "Only OpenCL CPU devices were found (pass allowCpuDevice: true to use them)."
-                        : "No OpenCL driver or device was found.";
+                        : "No OpenCL driver or device was found.");
                     return false;
                 }
 

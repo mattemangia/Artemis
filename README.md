@@ -92,7 +92,7 @@ dotnet add package Artemis.Physics
 
 ### Requirements
 - .NET 10 SDK (the core library also targets .NET Standard 2.1)
-- Optional: an OpenCL 1.2 driver (NVIDIA, AMD or Intel GPU; macOS ships one) for GPU particles
+- Optional: an OpenCL 1.2 driver (NVIDIA, AMD or Intel GPU; not used on macOS) for GPU particles
 
 ---
 
@@ -1624,9 +1624,10 @@ byte[] image = rayTracer.ToByteArray(pixels);
 
 GPU acceleration is available for `MassiveParticleSystem` - loose sand, frozen statues
 and soft bodies - through OpenCL 1.2, which covers NVIDIA, AMD and Intel GPUs on
-Windows and Linux, and Macs (where Apple still ships OpenCL). The kernels are a port of
+Windows and Linux. It is **not used on Macs**: on an M1 Apple's driver filled buffers with
+garbage and a run froze the whole computer, so there the CPU solver (NEON) does the work. The kernels are a port of
 the CPU solver, so a scene behaves the same on either path. CUDA, Metal, Vulkan and
-DirectCompute are not implemented; NVIDIA GPUs and Macs are used through OpenCL.
+DirectCompute are not implemented; NVIDIA GPUs are used through OpenCL.
 
 ```csharp
 using Artemis.Compute;
@@ -2142,7 +2143,7 @@ particles in motion at once need the GPU backend.
 
 - **Structure of Arrays (SoA)** - Cache-optimized memory layout
 - **SIMD Acceleration** - AVX-512, AVX2, SSE, ARM NEON support
-- **GPU Compute** - OpenCL backend (NVIDIA, AMD, Intel, macOS)
+- **GPU Compute** - OpenCL backend (NVIDIA, AMD, Intel; Windows and Linux)
 - **Counting Sort Spatial Hash** - O(n) collision detection
 - **Parallel Processing** - Multi-threaded on all CPU cores
 
@@ -2251,7 +2252,6 @@ Artemis is fully optimized for Apple Silicon Macs:
 
 - **ARM64 NEON SIMD** - Native 128-bit vector operations
 - **FMA Support** - Fused multiply-add for better precision
-- **OpenCL** - GPU particles through Apple's OpenCL driver
 
 ```csharp
 // Apple Silicon detection

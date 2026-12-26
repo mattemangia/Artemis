@@ -284,7 +284,7 @@ namespace Artemis.Matter
             OpenCLDeviceInfo? device = OpenCL.SelectDevice(GpuAcceptsCpuDevice);
             if (device == null)
             {
-                GpuError = "no OpenCL graphics card";
+                GpuError = OpenCL.Refusal ?? "no OpenCL graphics card";
                 return null;
             }
             OpenCLRuntime? runtime = null;

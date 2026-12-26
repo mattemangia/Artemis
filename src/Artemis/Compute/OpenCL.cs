@@ -160,11 +160,22 @@ namespace Artemis.Compute
         }
 
         /// <summary>
+        /// Why no device is ever chosen on this computer, or null. Never on a Mac: on an M1 (December 2026)
+        /// Apple's driver filled buffers with garbage, and a run froze the whole computer, whose screen is
+        /// drawn by the same GPU. An error can be caught, that cannot.
+        /// </summary>
+        public static string? Refusal { get; } = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+            ? "OpenCL is not used on macOS: Apple's driver can freeze the computer." : null;
+
+        /// <summary>
         /// The device to use: the GPU with the most compute units, then other
         /// accelerators, then (only when <paramref name="allowCpu"/> is set) CPU devices.
         /// </summary>
         public static OpenCLDeviceInfo? SelectDevice(bool allowCpu = false)
         {
+            if (Refusal != null)
+                return null;
+
             OpenCLDeviceInfo? best = null;
             int Rank(OpenCLDeviceInfo d) => d.IsGpu ? 2 : d.IsCpu ? 0 : 1;
 
