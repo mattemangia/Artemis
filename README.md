@@ -1013,9 +1013,12 @@ Console.WriteLine(reactor.PeakPowerFraction);
 Console.WriteLine(reactor.ReleaseFraction); // part of the fission-product inventory released
 ```
 
-The graphite design has a positive void coefficient and a short positive scram transient at low
-power; the heavy-water design has a negative void coefficient, so the same loss of pump slows it
-down. Bring the heavy-water design to meltdown by also withdrawing the rods. Both models expose
+Both designs have a positive void coefficient, the graphite one more than twice as large, with a
+short positive scram transient at low power and rods that take seconds to go in. What saves the
+heavy-water design from a lost pump is `Protection`, on by default: it trips fast shutdown absorbers
+on high power, pressure or fuel temperature, or low flow. Switch it off to see that design melt, or
+switch it on in the graphite one to save it. `Destroy()` ends the reactor when something outside has
+broken the core. Both models expose
 their live state, and `Clone()` gives an independent copy for save/restore or parallel trials.
 
 This is not an engineering plant simulator: coefficients and time constants (especially xenon and
