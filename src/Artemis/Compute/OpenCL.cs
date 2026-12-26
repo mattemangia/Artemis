@@ -356,7 +356,6 @@ namespace Artemis.Compute
         [DllImport(Library)] internal static extern int clEnqueueReadBuffer(IntPtr queue, IntPtr buffer, uint blocking, nuint offset, nuint size, int[] data, uint numEvents, IntPtr waitList, IntPtr evt);
         [DllImport(Library)] internal static extern int clEnqueueReadBuffer(IntPtr queue, IntPtr buffer, uint blocking, nuint offset, nuint size, byte[] data, uint numEvents, IntPtr waitList, IntPtr evt);
 
-        [DllImport(Library)] internal static extern int clEnqueueFillBuffer(IntPtr queue, IntPtr buffer, ref int pattern, nuint patternSize, nuint offset, nuint size, uint numEvents, IntPtr waitList, IntPtr evt);
         [DllImport(Library)] internal static extern int clEnqueueCopyBuffer(IntPtr queue, IntPtr source, IntPtr destination, nuint sourceOffset, nuint destinationOffset, nuint size, uint numEvents, IntPtr waitList, IntPtr evt);
 
         [DllImport(Library)]
@@ -382,8 +381,12 @@ namespace Artemis.Compute
     /// </summary>
     internal sealed class OpenCLRuntime : IDisposable
     {
+        private const string FillSource =
+            "\n__kernel void fill_int(__global int* data, int value) { data[get_global_id(0)] = value; }\n";
+
         private readonly Dictionary<string, IntPtr> _kernels = new();
         private readonly List<IntPtr> _buffers = new();
+        private readonly nuint[] _fillSize = new nuint[1];
         private IntPtr _context;
         private IntPtr _queue;
         private IntPtr _program;
@@ -413,7 +416,7 @@ namespace Artemis.Compute
             _queue = OpenCL.clCreateCommandQueue(_context, device.Device, 0, out error);
             OpenCL.Check(error, "clCreateCommandQueue");
 
-            _program = OpenCL.clCreateProgramWithSource(_context, 1, new[] { source }, IntPtr.Zero, out error);
+            _program = OpenCL.clCreateProgramWithSource(_context, 1, new[] { source + FillSource }, IntPtr.Zero, out error);
             OpenCL.Check(error, "clCreateProgramWithSource");
 
             error = OpenCL.clBuildProgram(_program, 1, new[] { device.Device }, options, IntPtr.Zero, IntPtr.Zero);
@@ -520,12 +523,20 @@ namespace Artemis.Compute
 
         public void Flush() => OpenCL.Check(OpenCL.clFlush(_queue), "clFlush");
 
+        /// <summary>
+        /// Sets <paramref name="count"/> integers. With a kernel of our own and not clEnqueueFillBuffer:
+        /// Apple's OpenCL on M1 fills with garbage instead, it seems by reading the pattern after the call has
+        /// returned (seen in the counters as the low half of an address).
+        /// </summary>
         public void FillInt(IntPtr buffer, int value, int count)
         {
             if (count <= 0)
                 return;
-            OpenCL.Check(OpenCL.clEnqueueFillBuffer(_queue, buffer, ref value, 4, 0, (nuint)(count * 4L), 0, IntPtr.Zero, IntPtr.Zero),
-                "clEnqueueFillBuffer");
+            var kernel = Kernel("fill_int");
+            SetArg(kernel, 0, buffer);
+            SetArg(kernel, 1, value);
+            _fillSize[0] = (nuint)count;
+            Launch(kernel, _fillSize);
         }
 
         public void CopyInt(IntPtr source, IntPtr destination, int count)

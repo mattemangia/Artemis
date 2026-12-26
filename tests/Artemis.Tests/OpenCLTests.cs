@@ -77,6 +77,25 @@ public class OpenCLTests
         }
     }
 
+    // Apple's clEnqueueFillBuffer filled with garbage: counters, hash tables and impulses started wrong.
+    [OpenCLFact]
+    public void Buffers_are_filled_with_the_value_asked_for()
+    {
+        using var runtime = new OpenCLRuntime(OpenCL.SelectDevice(allowCpu: true)!, "", "-cl-std=CL1.2");
+        const int count = 100_000;
+        var buffers = Enumerable.Range(0, 8).Select(_ => runtime.CreateBuffer(count * 4L)).ToArray();
+        var read = new int[count];
+        Array.Fill(read, 7);
+        foreach (var buffer in buffers) runtime.Write(buffer, read, count);
+        for (int k = 0; k < buffers.Length; k++) runtime.FillInt(buffers[k], k - 1, count - 1);
+        for (int k = 0; k < buffers.Length; k++)
+        {
+            runtime.Read(buffers[k], read, count);
+            Assert.All(read.Take(count - 1).Distinct(), v => Assert.Equal(k - 1, v));
+            Assert.Equal(7, read[count - 1]);
+        }
+    }
+
     [OpenCLFact]
     public void Kernels_compile_and_the_first_step_matches_the_cpu_solver()
     {

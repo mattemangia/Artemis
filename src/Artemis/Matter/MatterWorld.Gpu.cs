@@ -293,7 +293,7 @@ namespace Artemis.Matter
             {
                 runtime = new OpenCLRuntime(device, MatterKernels.Source, "-cl-std=CL1.2");
                 // All the kernels now: a driver may refuse one only here, and nothing is at stake yet.
-                foreach (string name in new[] { "matter_step", "matter_gather", "matter_scatter", "matter_cells", "matter_contacts", "matter_reduce" })
+                foreach (string name in new[] { "matter_step", "matter_gather", "matter_scatter", "matter_cells", "matter_contacts", "matter_reduce", "fill_int" })
                     runtime.Kernel(name);
                 GpuPrograms[device.Device] = runtime;
             }
