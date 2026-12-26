@@ -13,6 +13,10 @@ namespace Artemis.Planetary.Surface
         public static bool CanHoldSeas(PlanetArchetype a) => a == PlanetArchetype.EarthLike ||
             a == PlanetArchetype.Ocean || a == PlanetArchetype.Tundra || a == PlanetArchetype.SuperEarth;
 
+        /// <summary>The mean surface temperature, K, a world would be made with, without building it.</summary>
+        public static double ExpectedTemperature(PlanetGenerationOptions options) =>
+            Resolve(options, 16, 8, out _).SurfaceTemperature;
+
         /// <summary>Carbon dioxide, Pa, that keeps a wet world temperate under a light in W/m².</summary>
         public static double TemperateCarbon(double irradiance)
         {

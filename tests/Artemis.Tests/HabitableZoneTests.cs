@@ -1,5 +1,6 @@
 using Artemis.Core;
 using Artemis.Planetary;
+using Artemis.Planetary.Surface;
 using Xunit;
 
 namespace Artemis.Tests;
@@ -80,5 +81,41 @@ public class HabitableZoneTests
         Assert.Equal(HabitableRange.TooCold, At(2.5).Range);
         Assert.InRange(At(0.96).Depth, 0, 0.05);
         Assert.InRange(At(1.66).Depth, 0.95, 1);
+    }
+}
+
+public class OrbitAirTests
+{
+    [Fact]
+    public void AWetWorldGetsMoreCarbonTheFartherItIs()
+    {
+        var earth = new PlanetGenerationOptions { Seed = 3, Archetype = PlanetArchetype.EarthLike };
+        var near = PlanetGenerator.ForOrbit(earth, 1400, true);
+        var far = PlanetGenerator.ForOrbit(earth, 350, true);
+        Assert.True(far.SurfacePressure > near.SurfacePressure);
+        Assert.True(far.Atmosphere!.Value.CO2 > 10 * near.Atmosphere!.Value.CO2);
+        Assert.InRange(far.SurfacePressure!.Value, 1e5, 5e5);
+        Assert.Equal(288, PlanetGenerator.Generate(Small(far)).SurfaceTemperature);
+        // The options given are not touched.
+        Assert.Null(earth.SurfacePressure);
+    }
+
+    [Fact]
+    public void WithoutAdaptingOnlyTheLightChangesAndADryTypeStaysDry()
+    {
+        var earth = new PlanetGenerationOptions { Seed = 3, Archetype = PlanetArchetype.EarthLike, SurfacePressure = 2e5 };
+        var moved = PlanetGenerator.ForOrbit(earth, 600, false);
+        Assert.Equal((600.0, 2e5, null), (moved.Irradiance, moved.SurfacePressure!.Value, moved.Atmosphere));
+        var desert = PlanetGenerator.ForOrbit(new PlanetGenerationOptions { Archetype = PlanetArchetype.Desert }, 600, true);
+        Assert.Null(desert.Atmosphere);
+        var random = PlanetGenerator.ForOrbit(new PlanetGenerationOptions { Seed = 11, Archetype = PlanetArchetype.Random }, 900, true);
+        Assert.True(PlanetGenerator.CanHoldSeas(random.Archetype));
+    }
+
+    private static PlanetGenerationOptions Small(PlanetGenerationOptions o)
+    {
+        o.Width = 64;
+        o.Height = 32;
+        return o;
     }
 }
