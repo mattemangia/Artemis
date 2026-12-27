@@ -293,6 +293,73 @@ namespace Artemis.Matter
                 if (_body[i] == id && Alive(i)) Kick(i, Velocity(i) + dv);
         }
 
+        /// <summary>
+        /// How a body moves as a whole: the velocity of its centre, how fast it turns, and the line along which it is
+        /// longest (either way round) with its length. False if it has fewer than two loose particles left.
+        /// </summary>
+        public bool TryMotion(int id, out MatterMotion motion)
+        {
+            motion = default;
+            if (!ValidBody(id)) return false;
+            double mass = 0, x = 0, y = 0, z = 0, u = 0, v = 0, q = 0;
+            int count = 0;
+            foreach (int i in _bodies[id].Particles)
+            {
+                if (_body[i] != id || !Alive(i)) continue;
+                double m = _mass[i];
+                Vector3 p = Position(i), s = Velocity(i);
+                count++;
+                mass += m;
+                x += m * p.X; y += m * p.Y; z += m * p.Z;
+                u += m * s.X; v += m * s.Y; q += m * s.Z;
+            }
+            if (count < 2 || !(mass > 0)) return false;
+            var centre = new Vector3((float)(x / mass), (float)(y / mass), (float)(z / mass));
+            var velocity = new Vector3((float)(u / mass), (float)(v / mass), (float)(q / mass));
+            // Second moments about the centre and angular momentum, per unit of mass.
+            float xx = 0, yy = 0, zz = 0, xy = 0, xz = 0, yz = 0;
+            Vector3 momentum = Vector3.Zero;
+            foreach (int i in _bodies[id].Particles)
+            {
+                if (_body[i] != id || !Alive(i)) continue;
+                float share = (float)(_mass[i] / mass);
+                Vector3 r = Position(i) - centre;
+                xx += share * r.X * r.X; yy += share * r.Y * r.Y; zz += share * r.Z * r.Z;
+                xy += share * r.X * r.Y; xz += share * r.X * r.Z; yz += share * r.Y * r.Z;
+                momentum += share * Vector3.Cross(r, Velocity(i) - velocity);
+            }
+            float size = xx + yy + zz;
+            if (!(size > 0)) return false;
+            if (_dim == 2)
+            {
+                float angle = 0.5f * MathF.Atan2(2 * xy, xx - yy);
+                float along2 = (xx + yy) / 2 + MathF.Sqrt((xx - yy) * (xx - yy) / 4 + xy * xy);
+                motion = new MatterMotion(centre, velocity, new Vector3(0, 0, momentum.Z / size),
+                    new Vector3(MathF.Cos(angle), MathF.Sin(angle), 0), MathF.Sqrt(12 * along2));
+                return true;
+            }
+            // The largest axis of the moments, by repeated multiplication.
+            Vector3 cx = new Vector3(xx, xy, xz), cy = new Vector3(xy, yy, yz), cz = new Vector3(xz, yz, zz);
+            Vector3 axis = xx >= yy && xx >= zz ? cx : yy >= zz ? cy : cz;
+            float most = 0;
+            for (int k = 0; k < 24; k++)
+            {
+                axis = Vector3.Normalize(axis);
+                Vector3 next = cx * axis.X + cy * axis.Y + cz * axis.Z;
+                most = next.Length();
+                if (!(most > 0)) return false;
+                axis = next;
+            }
+            // Spin from I w = L with I = size - C; a rod has no moment about itself, hence the little that is added.
+            float stiff = size * 1.001f;
+            Vector3 ix = new Vector3(stiff - xx, -xy, -xz), iy = new Vector3(-xy, stiff - yy, -yz), iz = new Vector3(-xz, -yz, stiff - zz);
+            float determinant = Vector3.Dot(ix, Vector3.Cross(iy, iz));
+            Vector3 spin = determinant > 1e-30f ? new Vector3(Vector3.Dot(momentum, Vector3.Cross(iy, iz)), Vector3.Dot(momentum, Vector3.Cross(iz, ix)),
+                Vector3.Dot(momentum, Vector3.Cross(ix, iy))) / determinant : Vector3.Zero;
+            motion = new MatterMotion(centre, velocity, spin, Vector3.Normalize(axis), MathF.Sqrt(12 * most));
+            return true;
+        }
+
         /// <summary>Changes the angular velocity of a body about its centre of mass (rad/s), leaving its momentum as it is.</summary>
         public void Spin(int id, Vector3 change)
         {

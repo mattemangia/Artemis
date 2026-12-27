@@ -174,4 +174,23 @@ public class MatterSlideTests
         Assert.InRange(w.GetBodyStats(plate).CenterOfMass.Length(), 0, 0.01f);
         Assert.Equal(0, w.GetBodyStats(behind).Damage);
     }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void TheMotionOfABodyIsReadBack(int dim)
+    {
+        using var w = Empty(dim);
+        Quaternion turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.6f);
+        int bar = w.AddBody(Block(dim, 1.8f, 0.3f), MatterMaterials.ById("steel_mild"), new Vector3(1, 2, 0), turn, new Vector3(4, -1, 0));
+        Vector3 spin = dim == 3 ? new Vector3(0.5f, -1.2f, 2) : new Vector3(0, 0, 2);
+        w.Spin(bar, spin);
+        Assert.True(w.TryMotion(bar, out MatterMotion m));
+        Assert.InRange(Vector3.Distance(m.Centre, new Vector3(1, 2, 0)), 0, 0.03f);
+        Assert.InRange(Vector3.Distance(m.Velocity, new Vector3(4, -1, 0)), 0, 0.01f);
+        Assert.InRange(Vector3.Distance(m.Spin, spin), 0, 0.02f);
+        Assert.InRange(Math.Abs(Vector3.Dot(m.Axis, Vector3.Transform(Vector3.UnitX, turn))), 0.999f, 1.001f);
+        Assert.InRange(m.Length, 1.65f, 1.95f);
+        Assert.False(w.TryMotion(77, out _));
+    }
 }

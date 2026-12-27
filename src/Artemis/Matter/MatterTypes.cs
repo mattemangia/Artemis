@@ -105,6 +105,10 @@ namespace Artemis.Matter
         public ushort Material;
     }
 
+    /// <summary>How a body moves as a whole: see <see cref="MatterWorld.TryMotion"/>.</summary>
+    public readonly record struct MatterMotion(System.Numerics.Vector3 Centre, System.Numerics.Vector3 Velocity, System.Numerics.Vector3 Spin,
+        System.Numerics.Vector3 Axis, float Length);
+
     /// <summary>Summary of one body.</summary>
     public struct MatterBodyStats
     {
