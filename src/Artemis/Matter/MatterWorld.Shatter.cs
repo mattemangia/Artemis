@@ -15,22 +15,35 @@ namespace Artemis.Matter
         // sizes, one over the other, and a crack finds its way along their joints. The joints of the largest have the
         // strength of the material; those inside them are stronger, each by what its block is worth.
         // Wood does the same in splinters: blocks drawn out along the grain, which runs the long way of a plank. Its
-        // largest are as long as they are wide, so that a beam still snaps across at the strength it has.
+        // largest are as long as they are wide, so that a beam still snaps across at the strength it has. And it comes
+        // apart along the grain far more easily than across it: bonds square to the grain hold only a part.
         private static readonly float[] BlockSizes = { 2.1f, 1f, 0.5f };
         private static readonly float[] BlockInside = { 1.4f, 2.4f, 5f };
         private static readonly float[] BlockWorth = { 1f, 1f, 1.25f, 1.6f, 1f, 2.2f, 1.25f, 3f };
-        private static readonly float[] SplinterInside = { 1.2f, 1.8f, 3f };
+        private static readonly float[] SplinterInside = { 1.2f, 2.2f, 12f };
         private static readonly float[] SplinterWorth = { 1f, 1f, 1.1f, 1.2f, 1f, 1.3f, 1.1f, 1.4f };
         private static readonly float[] SplinterLength = { 1f, 2.5f, 4f };   // against the width
         private const float SmallestBlock = 1.9f;    // spacings
         private const float SplinterWidth = 0.1f;    // m
+        private const float AcrossTheGrain = 0.7f;   // strength of a bond square to the grain
+        private const float Nailed = 0.6f;           // and of one between two boards
+        private const float SplinterHolds = 3f;      // bonds stronger than this lie inside a splinter: a crack goes round it
 
-        private void DivideIntoBlocks(List<int> particles, int[] keep, List<System.Numerics.Vector3> points)
+        /// <summary>Every bond with the strength it has against that of the material, for the tests.</summary>
+        internal IEnumerable<(int A, int B, float Strength)> BondStrengths()
+        {
+            for (int i = 0; i < _count; i++)
+                for (int s = 0; s < _nBonds[i]; s++)
+                    if (_bonds[i * _slots + s] is { J: >= 0 } b) yield return (i, b.J, b.Strength);
+        }
+
+        private void DivideIntoBlocks(List<int> particles, int[] keep, List<System.Numerics.Vector3> points, ITimberShape? timber = null)
         {
             if (particles.Count == 0) return;
             const int levels = 3;
             Dictionary<int, int>? places = null;
             var cells = new List<(int, int, int)>();
+            var ways = new List<(System.Numerics.Vector3 At, System.Numerics.Vector3 Grain, int Member)>();
             var fields = new Destruction.VoronoiField[levels];
             float size = 0;
             HashSet<(int, int, int)>? wood = null;
@@ -52,8 +65,10 @@ namespace Artemis.Matter
                 }
                 (places ??= new Dictionary<int, int>())[i] = cells.Count;
                 var at = points[n];
-                int grain = -1;
-                if (splinters)
+                var grain = System.Numerics.Vector3.Zero;
+                int member = 0;
+                if (splinters && timber != null) (member, grain) = timber.TimberAt(at);
+                if (splinters && !(grain.LengthSquared() > 0.25f))
                 {
                     if (wood == null)
                     {
@@ -70,15 +85,13 @@ namespace Artemis.Matter
                     }
                     int x = Run(System.Numerics.Vector3.UnitX), y = Run(System.Numerics.Vector3.UnitY),
                         z = _dim == 2 ? 0 : Run(System.Numerics.Vector3.UnitZ);
-                    grain = x >= y && x >= z ? 0 : y >= z ? 1 : 2;
+                    grain = x >= y && x >= z ? System.Numerics.Vector3.UnitX : y >= z ? System.Numerics.Vector3.UnitY : System.Numerics.Vector3.UnitZ;
                 }
+                ways.Add((at, grain, member));
                 for (int k = 0; k < levels; k++)
                 {
-                    var p = new Core.Vector3D(at.X, at.Y, at.Z);
-                    if (grain == 0) p.X /= SplinterLength[k];
-                    else if (grain == 1) p.Y /= SplinterLength[k];
-                    else if (grain == 2) p.Z /= SplinterLength[k];
-                    cells.Add(fields[k].CellOf(p));
+                    var p = at - grain * (System.Numerics.Vector3.Dot(at, grain) * (1f - 1f / SplinterLength[k]));
+                    cells.Add(fields[k].CellOf(new Core.Vector3D(p.X, p.Y, p.Z)));
                 }
             }
             if (places == null) return;
@@ -91,6 +104,20 @@ namespace Artemis.Matter
                     ref Bond bond = ref _bonds[i * _slots + s];
                     if (_mx[bond.J] != _mx[i] || !places.TryGetValue(bond.J, out int other)) continue;
                     int shared = 0;
+                    if (wooden)
+                    {
+                        var (at, grain, member) = ways[own / levels];
+                        var (there, turned, next) = ways[other / levels];
+                        if (member != next)
+                        {
+                            bond.Strength *= Nailed;
+                            continue;
+                        }
+                        // The bonds askew to the grain carry the load along it too, and hold as they are.
+                        var way = System.Numerics.Vector3.Normalize(there - at);
+                        float along = Math.Min(Math.Abs(System.Numerics.Vector3.Dot(way, grain)), Math.Abs(System.Numerics.Vector3.Dot(way, turned)));
+                        bond.Strength *= AcrossTheGrain + (1f - AcrossTheGrain) * Math.Min(1f, 1.4142f * along);
+                    }
                     while (shared < levels && cells[own + shared] == cells[other + shared]) shared++;
                     if (shared == 0) continue;
                     var (x, y, z) = cells[own + shared - 1];

@@ -340,6 +340,25 @@ public class MatterGpuTests(ITestOutputHelper output)
             ("brick wall", 88, r => r.Broken[3]));
     }
 
+    // An oak plank that an iron ball goes through. A crack goes round the splinters on both sides: where it did not on
+    // the device, that broke 2978 bonds against 2958 (2962 with it). The deviations are those of these runs.
+    [OpenCLFact]
+    public void WoodSplintersAsOnTheProcessor()
+    {
+        const int Runs = 12;
+        List<(int Broken, int Fragments)> Play(bool gpu) => Enumerable.Range(1, Runs).Select(k =>
+        {
+            using var w = World(gpu, gravity: false, ground: false);
+            int plank = w.AddBody(new BoxShape(0.2f, 1.4f, 0.5f), M("oak"), new Vector3(0, 0.8f, 0), Quaternion.Identity, Vector3.Zero);
+            w.AddBody(new SphereShape(0.15f), M("iron"), new Vector3(-0.32f, 0.8f, 0), Quaternion.Identity, new Vector3(60 + 0.01f * k, 0, 0));
+            int bonds = BondsByBody(w)[plank];
+            for (int n = 0; n < 4; n++) Run(w, 0.005f);
+            if (gpu) AssertOnDevice(w);
+            return (bonds - BondsByBody(w)[plank], w.CountFragments(plank));
+        }).ToList();
+        AssertSameMeans<(int Broken, int Fragments)>(Play(false), Play(true), ("broken bonds", 10, r => r.Broken), ("fragments", 2.5, r => r.Fragments));
+    }
+
     private static int[] BondsByBody(MatterWorld w)
     {
         var n = new int[w.BodyCount];

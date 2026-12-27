@@ -29,6 +29,19 @@ namespace Artemis.Matter
         bool Stiffened(Vector3 local);
     }
 
+    /// <summary>
+    /// A shape that knows the timber it is built of. Without it the grain runs the long way of the wood around
+    /// each particle, and what touches is of one piece.
+    /// </summary>
+    public interface ITimberShape : IMatterShape
+    {
+        /// <summary>
+        /// The board or beam a local point belongs to, any number of its own, and the direction of its grain
+        /// (zero: the long way of the wood around it). Between two of them the wood is only nailed.
+        /// </summary>
+        (int Member, Vector3 Grain) TimberAt(Vector3 local);
+    }
+
     /// <summary>Axis aligned box given by its full size.</summary>
     public sealed class BoxShape : IMatterShape
     {

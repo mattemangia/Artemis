@@ -182,7 +182,7 @@ namespace Artemis.Matter
                 for (int n = 0; n < points.Count; n++)
                     if (keep[n] >= 0 && slender.Stiffened(points[n])) (stiffened ??= new HashSet<int>()).Add(keep[n]);
             StiffenSlender(record.Particles, lookup, stiffened);
-            DivideIntoBlocks(record.Particles, keep, points);
+            DivideIntoBlocks(record.Particles, keep, points, shape as ITimberShape);
             foreach (int i in record.Particles) _nBonds0[i] = CloseBonds(i);
             _listDirty = true;
             return body;

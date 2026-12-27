@@ -290,7 +290,9 @@ __kernel void matter_step(__global const Params* P, __global const float4* org,
         if (mineAt != EVER || theirAt != EVER)
         {
             int first = mineAt < theirAt || (mineAt == theirAt && i < j);
-            if ((first ? mineAt : theirAt) >= 0) strength *= info[first ? mi : mj].notch;
+            __global const Info* cracked = info + (first ? mi : mj);
+            // A crack in wood goes round a splinter (MatterWorld.SplinterHolds).
+            if ((first ? mineAt : theirAt) >= 0 && !((cracked->flags & 64) && b.z > 3.0f)) strength *= cracked->notch;
         }
         if (P->anySoft) strength *= fmin(oa.w, ob.w);
         float vn = ((vb.x - va.x) * dx + (vb.y - va.y) * dy + (vb.z - va.z) * dz) * inv;

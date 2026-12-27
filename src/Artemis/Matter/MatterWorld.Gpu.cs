@@ -636,7 +636,7 @@ namespace Artemis.Matter
                 {
                     Restitution = d.Restitution, Trigger = d.Trigger, Notch = d.Notch,
                     Flags = (d.Explosive ? 1 : 0) | (d.Metal ? 2 : 0) | (d.Shard > 0 || d.Dice > 0 ? 4 : 0) | (d.Hard ? 8 : 0)
-                        | (d.Crumbles ? 16 : 0) | (d.Cullet ? 32 : 0),
+                        | (d.Crumbles ? 16 : 0) | (d.Cullet ? 32 : 0) | (d.Splinters ? 64 : 0),
                 };
             }
             rt.WriteRange(g.Info, info, 0, info.Length);

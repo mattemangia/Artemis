@@ -201,11 +201,13 @@ namespace Artemis.Matter
         {
             _cracked[i] = true;
             float keep = _info[_mx[i]].Notch;
+            bool splinters = _info[_mx[i]].Splinters;
             int first = i * _slots;
             for (int s = 0; s < _nBonds[i]; s++)
             {
                 ref Bond b = ref _bonds[first + s];
                 if (b.J < 0 || _cracked[b.J]) continue;   // already weakened from that side
+                if (splinters && b.Strength > SplinterHolds) continue;
                 b.Strength *= keep;
                 int other = b.J * _slots;
                 for (int t = 0; t < _nBonds[b.J]; t++)

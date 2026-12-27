@@ -203,4 +203,34 @@ public class MatterGlassTests
         }
         Assert.True(some.Count >= 3 && along > 1.8f * across, $"{some.Count} splinters of {pieces.Count}, {along / MathF.Max(across, 1e-6f):F2} times as long as wide");
     }
+
+    // Two boards one on the other, nailed; the grain as it is told.
+    private sealed class Boards(Vector3 size, Vector3 grain) : ITimberShape
+    {
+        public Vector3 HalfExtents => size / 2;
+        public bool Contains(Vector3 p) => MathF.Abs(p.X) <= size.X / 2 && MathF.Abs(p.Y) <= size.Y / 2 && MathF.Abs(p.Z) <= size.Z / 2;
+        public (int Member, Vector3 Grain) TimberAt(Vector3 p) => (p.Y > 0 ? 1 : 0, grain);
+    }
+
+    /// <summary>Wood holds along its grain, whichever way that runs, less across it, and least where it is only nailed.</summary>
+    [Theory]
+    [InlineData(1, 0, 0)]
+    [InlineData(0, 0, 1)]
+    public void WoodIsWeakAcrossTheGrainAndAtTheNails(float x, float y, float z)
+    {
+        var grain = new Vector3(x, y, z);
+        using var w = new MatterWorld(new MatterWorldSettings { Dimensions = 3, Spacing = 0.05f, SoundSpeedLimit = 200, Threads = 2 });
+        w.AddBody(new Boards(new Vector3(1.2f, 0.5f, 1.2f), grain), MatterMaterials.ById("pine"), new Vector3(0, 1, 0), Quaternion.Identity, Vector3.Zero);
+        var sums = new (double Sum, int Count)[3];
+        foreach (var (i, j, strength) in w.BondStrengths())
+        {
+            Vector3 a = new(w.X[i], w.Y[i] - 1, w.Z[i]), b = new(w.X[j], w.Y[j] - 1, w.Z[j]);
+            float along = MathF.Abs(Vector3.Dot(Vector3.Normalize(b - a), grain));
+            int kind = a.Y > 0 != b.Y > 0 ? 2 : along > 0.6f ? 0 : along < 0.1f ? 1 : -1;
+            if (kind >= 0) sums[kind] = (sums[kind].Sum + strength, sums[kind].Count + 1);
+        }
+        double[] mean = sums.Select(s => s.Sum / s.Count).ToArray();
+        Assert.All(sums, s => Assert.True(s.Count > 50));
+        Assert.True(mean[0] > 1.25 * mean[1] && mean[1] > 1.5 * mean[2], string.Join(" ", mean.Select(m => m.ToString("F2"))));
+    }
 }
