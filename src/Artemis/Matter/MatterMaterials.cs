@@ -20,17 +20,44 @@ namespace Artemis.Matter
         public static MatterMaterial ById(string id) => List[Index[id]];
 
         /// <summary>Looks a material up by id. An id ending in "~NN" is the thinned variant of a material
-        /// (see <see cref="Thinned"/>), made when first asked for.</summary>
+        /// (see <see cref="Thinned"/>) and one ending in "@NN" a lighter one (see <see cref="Lighter"/>), made when
+        /// first asked for.</summary>
         public static bool TryGet(string id, out MatterMaterial material)
         {
             bool found = Index.TryGetValue(id, out int i);
             material = found ? List[i] : null!;
             if (found) return true;
-            int at = id.LastIndexOf('~');
-            if (at <= 0 || !int.TryParse(id.AsSpan(at + 1), out int percent) || percent < 1 || percent > 99
+            int at = id.LastIndexOfAny(Marks);
+            if (at <= 0 || !int.TryParse(id.AsSpan(at + 1), out int number) || number < 1 || number > (id[at] == '~' ? 99 : LightestStep)
                 || !Index.TryGetValue(id.Substring(0, at), out int whole)) return false;
-            material = Thinned(List[whole], percent);
+            material = id[at] == '~' ? Thinned(List[whole], number) : Lighter(List[whole], number);
             return true;
+        }
+
+        private static readonly char[] Marks = { '~', '@' };
+
+        /// <summary>How much lighter each step of <see cref="Lighter"/> is, and the last of them.</summary>
+        public const float LighterRatio = 1.4f;
+        /// <summary>The last step of <see cref="Lighter"/>.</summary>
+        public const int LightestStep = 40;
+
+        /// <summary>
+        /// A material of the same stiffness and strength, but <paramref name="step"/> times <see cref="LighterRatio"/>
+        /// lighter: for things finer than a particle, whose particles must weigh what the thing does.
+        /// </summary>
+        public static MatterMaterial Lighter(MatterMaterial whole, int step)
+        {
+            if (whole == null) throw new ArgumentNullException(nameof(whole));
+            string id = whole.Id + "@" + step;
+            lock (Gate)
+            {
+                if (Index.TryGetValue(id, out int i)) return List[i];
+                MatterMaterial m = whole.Clone();
+                m.Id = id;
+                m.Density = whole.Density / (float)Math.Pow(LighterRatio, step);
+                Register(m);
+                return m;
+            }
         }
 
         /// <summary>
@@ -83,7 +110,7 @@ namespace Artemis.Matter
                     List[i] = material;
                     return i;
                 }
-                if (List.Count >= 512) throw new InvalidOperationException("Too many materials.");
+                if (List.Count >= 4096) throw new InvalidOperationException("Too many materials.");
                 List.Add(material);
                 Index[material.Id] = List.Count - 1;
                 return List.Count - 1;

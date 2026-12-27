@@ -504,7 +504,7 @@ namespace Artemis.Matter
             for (int k = 0; k < joints.Length; k++)
             {
                 byte kind = r.ReadByte();
-                Check(kind <= (byte)MatterJointKind.Torsion);
+                Check(kind <= (byte)MatterJointKind.Slide);
                 var j = new MatterJoint { Kind = (MatterJointKind)kind };
                 j.Id = r.ReadInt32(); j.BodyA = r.ReadInt32(); j.BodyB = r.ReadInt32();
                 j.PointA = ReadVector(r); j.PointB = ReadVector(r); j.Axis = ReadVector(r);
@@ -518,7 +518,7 @@ namespace Artemis.Matter
                 data.B = ReadPatch(r, n, bodyCount);
                 if (version >= CarriedStateVersion) { data.Carried = r.ReadBoolean(); data.LocalAxis = ReadVector(r); data.SeenAxis = ReadVector(r); }
                 Check(j.BodyA == data.A.Body && j.BodyB == data.B.Body && (data.A.Body >= 0 || data.B.Body >= 0));
-                Check(j.Kind != MatterJointKind.Motor && j.Kind != MatterJointKind.Torsion || data.B.Body >= 0);
+                Check(j.Kind != MatterJointKind.Motor && j.Kind != MatterJointKind.Torsion && j.Kind != MatterJointKind.Slide || data.B.Body >= 0);
                 joints[k] = data;
             }
             s.Joints = joints;

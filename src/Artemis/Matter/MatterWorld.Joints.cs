@@ -128,6 +128,27 @@ namespace Artemis.Matter
         }
 
         /// <summary>
+        /// A pin along which body B can slide, as a gun in its cradle: it holds B sideways, and B may go back against
+        /// <paramref name="forward"/> by up to <paramref name="stroke"/> metres once more than <paramref name="hold"/>
+        /// newtons push it. On the way out it is slowed by <paramref name="damping"/>, and by a spring of
+        /// <paramref name="stiffness"/> on top of the hold, which then runs it back at <paramref name="returnSpeed"/> m/s.
+        /// Returns the joint id or -1.
+        /// </summary>
+        public int AddSlide(int bodyA, int bodyB, Vector3 point, Vector3 forward, float stroke, float hold, float stiffness,
+            float damping, float returnSpeed, float breakForce = float.PositiveInfinity)
+        {
+            if (!ValidBody(bodyB)) return -1;
+            if (_dim == 2) point.Z = forward.Z = 0;
+            forward = forward.LengthSquared() > 1e-12f ? Vector3.Normalize(forward) : Vector3.UnitX;
+            var joint = new MatterJoint
+            {
+                Kind = MatterJointKind.Slide, Axis = forward, RestLength = Math.Max(0, stroke), MaxTorque = Math.Max(0, hold),
+                Stiffness = Math.Max(0, stiffness), Damping = Math.Max(0, damping), TargetSpeed = Math.Max(0, returnSpeed), BreakLoad = breakForce,
+            };
+            return Register(joint, MakePatch(bodyA, point), MakePatch(bodyB, point));
+        }
+
+        /// <summary>
         /// A damped spring between two points; a negative rest length means the current one.
         /// With <paramref name="wholeB"/> it acts on all of body B by weight, as on a rigid body,
         /// instead of a small patch at the point: a pull at the centre of mass then moves even a
@@ -239,7 +260,7 @@ namespace Artemis.Matter
 
         private struct Frame
         {
-            public Vector3 Point, Velocity, Centroid;
+            public Vector3 Point, Velocity, Centroid, Drift, Turn;
             public float Mass, InverseEffective;
             public Matrix Inverse;
         }
@@ -329,12 +350,19 @@ namespace Artemis.Matter
             f.Inverse.Y = new Vector3(c0.Y, xx * zz - xz * xz, xy * xz - xx * yz) / determinant;
             f.Inverse.Z = new Vector3(c0.Z, xy * xz - xx * yz, xx * yy - xy * xy) / determinant;
 
-            Vector3 arm = Vector3.Transform(p.Anchor, p.Rotation);
+            f.Drift = v;
+            f.Turn = f.Inverse.Times(spin);
+            Hold(ref f, Vector3.Transform(p.Anchor, p.Rotation));
+            return f;
+        }
+
+        // Where a patch is held, from its centroid.
+        private static void Hold(ref Frame f, Vector3 arm)
+        {
             f.Point = f.Centroid + arm;
-            f.Velocity = v + Vector3.Cross(f.Inverse.Times(spin), arm);
+            f.Velocity = f.Drift + Vector3.Cross(f.Turn, arm);
             float inertia = f.Inverse.Times(new Vector3(0, 0, 1)).Z;
             f.InverseEffective = 1f / f.Mass + arm.LengthSquared() * inertia;
-            return f;
         }
 
         // Applies an impulse at the anchor of a patch.
@@ -401,6 +429,14 @@ namespace Artemis.Matter
                 if (joint.Kind == MatterJointKind.Motor || joint.Kind == MatterJointKind.Torsion) { Drive(data, dt); continue; }
 
                 Frame fa = Solve(data.A), fb = Solve(data.B);
+                Vector3 forward = Vector3.Zero;
+                if (joint.Kind == MatterJointKind.Slide)
+                {
+                    // B is held where A's point now is along its slide.
+                    forward = Vector3.Normalize(Vector3.Transform(joint.Axis, data.B.Rotation));
+                    joint.Angle = Vector3.Dot(fa.Point - fb.Point, forward);
+                    Hold(ref fb, fb.Point + forward * joint.Angle - fb.Centroid);
+                }
                 joint.PointA = fa.Point;
                 joint.PointB = fb.Point;
                 Vector3 d = fb.Point - fa.Point;
@@ -415,6 +451,20 @@ namespace Artemis.Matter
                     // No stiffer than the patch bonds can carry.
                     omega = Math.Min(omega, 0.6f * _c / _h);
                     force = d * (effective * omega * omega) + rv * (2f * 0.8f * effective * omega);
+                }
+                else if (joint.Kind == MatterJointKind.Slide)
+                {
+                    float omega = Math.Min(0.2f / dt, 0.6f * _c / _h);
+                    float stiff = effective * omega * omega, damp = 2f * 0.8f * effective * omega;
+                    float travel = joint.Angle, rate = -Vector3.Dot(rv, forward);
+                    // The spring and its hold; slowed on the way out, and on the way back so as to keep its speed.
+                    float push = joint.MaxTorque + Math.Min(joint.Stiffness, 0.04f * effective / (dt * dt)) * Math.Max(0, travel);
+                    float drag = rate >= 0 ? joint.Damping : joint.TargetSpeed > 0 ? push / joint.TargetSpeed : 0;
+                    push += Math.Min(drag, 0.2f * effective / dt) * rate;
+                    // Home it rests against a stop, which only pulls; the other stop is at the end of the stroke.
+                    push = Math.Min(push, stiff * travel + damp * rate);
+                    if (travel > joint.RestLength) push = Math.Max(push, stiff * (travel - joint.RestLength) + damp * rate);
+                    force = d * stiff + (rv + forward * rate) * damp - forward * push;
                 }
                 else
                 {

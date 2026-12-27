@@ -229,7 +229,7 @@ namespace Artemis.Matter
 namespace Artemis.Matter
 {
     /// <summary>Kind of a <see cref="MatterJoint"/>.</summary>
-    public enum MatterJointKind { Pin, Spring, Motor, Torsion }
+    public enum MatterJointKind { Pin, Spring, Motor, Torsion, Slide }
 
     /// <summary>A breakable connection between two bodies, or a body and the world.</summary>
     public sealed class MatterJoint
@@ -246,26 +246,31 @@ namespace Artemis.Matter
         public System.Numerics.Vector3 PointA { get; internal set; }
         /// <summary>Current end at body B.</summary>
         public System.Numerics.Vector3 PointB { get; internal set; }
-        /// <summary>Rest length of a spring, m.</summary>
+        /// <summary>Rest length of a spring, or the longest travel of a slide, m.</summary>
         public float RestLength { get; set; }
-        /// <summary>Spring stiffness, N/m.</summary>
+        /// <summary>Stiffness of a spring, or of the one that runs a slide back, N/m.</summary>
         public float Stiffness { get; set; }
-        /// <summary>Spring damping, N s/m.</summary>
+        /// <summary>Damping of a spring, or of a slide on its way out, N s/m.</summary>
         public float Damping { get; set; }
-        /// <summary>Motor speed, rad/s of B relative to A about <see cref="Axis"/>.</summary>
+        /// <summary>Motor speed, rad/s of B relative to A about <see cref="Axis"/>; the speed at which a slide runs back, m/s.</summary>
         public float TargetSpeed { get; set; }
-        /// <summary>Motor torque limit, N m (N m per metre of depth is not implied: 2D bodies are one spacing thick).</summary>
+        /// <summary>
+        /// Motor torque limit, N m (N m per metre of depth is not implied: 2D bodies are one spacing thick), or the force
+        /// that holds a slide in its place, N.
+        /// </summary>
         public float MaxTorque { get; set; }
         /// <summary>Angle turned by B relative to A since creation, rad (motors and torsion springs).</summary>
         public float Angle { get; internal set; }
+        /// <summary>How far body B of a slide has gone back against <see cref="Axis"/>, m.</summary>
+        public float Travel => Kind == MatterJointKind.Slide ? Angle : 0;
         /// <summary>Angle at which a torsion spring is relaxed, rad.</summary>
         public float RestAngle { get; set; }
         /// <summary>
         /// Axis of a motor or torsion spring (z in 2D). It turns with body A, if there is one; setting it
-        /// gives the axis for the present pose.
+        /// gives the axis for the present pose. For a slide the way forward as it was at creation, which turns with body B.
         /// </summary>
         public System.Numerics.Vector3 Axis { get; set; } = System.Numerics.Vector3.UnitZ;
-        /// <summary>Force (N) that breaks a pin or spring, torque (N m) that breaks a motor or torsion spring.</summary>
+        /// <summary>Force (N) that breaks a pin, slide or spring, torque (N m) that breaks a motor or torsion spring.</summary>
         public float BreakLoad { get; set; } = float.PositiveInfinity;
         /// <summary>Force or torque of the last substep.</summary>
         public float Load { get; internal set; }

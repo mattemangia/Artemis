@@ -280,6 +280,19 @@ namespace Artemis.Matter
                 if (_body[i] == id && Alive(i)) Kick(i, velocity);
         }
 
+        /// <summary>Gives a body a total impulse (N s), shared by mass: all of it changes speed by the same amount.</summary>
+        public void Push(int id, Vector3 impulse)
+        {
+            if (!ValidBody(id) || !Finite(impulse)) return;
+            double mass = 0;
+            foreach (int i in _bodies[id].Particles)
+                if (_body[i] == id && Alive(i) && (_state[i] & (byte)MatterState.Fixed) == 0) mass += _mass[i];
+            if (!(mass > 0)) return;
+            Vector3 dv = impulse / (float)mass;
+            foreach (int i in _bodies[id].Particles)
+                if (_body[i] == id && Alive(i)) Kick(i, Velocity(i) + dv);
+        }
+
         /// <summary>Changes the material of the particles within a radius (bonds keep their geometry).</summary>
         public void Paint(Vector3 center, float radius, MatterMaterial material)
         {
