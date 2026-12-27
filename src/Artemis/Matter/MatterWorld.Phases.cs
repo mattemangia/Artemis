@@ -31,7 +31,7 @@ namespace Artemis.Matter
             while (_front.Count > 0)
             {
                 int i = _front.Dequeue();
-                float speed = Math.Max(1f, Math.Min(_c, _info[_mx[i]].DetonationVelocity));
+                float speed = Math.Max(1f, _dim == 2 ? Math.Min(_c, _info[_mx[i]].DetonationVelocity) : _info[_mx[i]].DetonationVelocity);
                 _detTime[i] = time + Vector3.Distance(Position(i), origin) / speed;
                 _detonations.Add(new Detonation { Index = i, Uid = _uid[i], Time = _detTime[i] });
                 _nextDetonation = Math.Min(_nextDetonation, _detTime[i]);
@@ -163,6 +163,7 @@ namespace Artemis.Matter
                     Transition(i, ref m, dt * rate);
                 }
             }
+            if (_gasCount > 0) SpreadGas();
         }
 
         // Equal sized soft spheres crystallise and hold a denser layer on top of a
@@ -356,14 +357,93 @@ namespace Artemis.Matter
             _age[i] += dt;
             if ((_state[i] & (byte)MatterState.Detonated) == 0) { AgeVapour(i, dt); return; }
             ref MaterialInfo m = ref _info[_mx[i]];
-            float energy = _node[i].Gas;
+            float energy = _node[i].Gas, whole = Math.Max(1e-9f, _size[i] > 0 ? m.Energy : m.Energy * _mass[i] / m.Mass);
             float lost = energy * Math.Min(1f, dt / (0.1f * _h));
             _node[i].Gas -= lost;
             _next[i].Gas = _node[i].Gas;
             _ledger.EnergyRadiated += lost;
-            SetTemperature(i, Settings.AmbientTemperature + 3200f * _node[i].Gas / Math.Max(1e-9f, m.Energy));
-            bool spent = _node[i].Gas < 0.03f * m.Energy || _age[i] > 0.4f * _h;
+            SetTemperature(i, Settings.AmbientTemperature + 3200f * _node[i].Gas / whole);
+            // A part of a grain that was spread is out there for the way it still goes.
+            bool spent = _node[i].Gas < 0.03f * whole && (_mass[i] > 0.9f * m.Mass || _size[i] > 0 || Velocity(i).LengthSquared() < 100f * 100f) || _age[i] > 0.4f * _h;
             if (spent && Settings.VentSpentGas) Kill(i, ref _ledger.MassVented);
+        }
+
+        // How many grains of gas it takes to go in every direction.
+        private int GasGrains => _dim == 2 ? 48 : 900;
+        private readonly List<int> _spreading = new List<int>();
+
+        // A small charge is a handful of particles, and its gas as many heavy grains that go past whatever stands
+        // between them. Out in the open each becomes a sheaf of lighter ones around its way, with the same mass and
+        // momentum, until there are enough for every side; what they gain across it their pressure pays.
+        private void SpreadGas()
+        {
+            if (_gasCount >= GasGrains || _detonations.Count > 0) return;
+            _spreading.Clear();
+            int chunks = (_count + ChunkSize - 1) >> ChunkShift, grains = 0;
+            for (int c = 0; c < chunks; c++)
+            {
+                if (_chunkAwake[c] == 0) continue;
+                int end = Math.Min(_count, (c + 1) << ChunkShift);
+                for (int i = c << ChunkShift; i < end; i++)
+                {
+                    if ((_state[i] & (GasBit | (byte)MatterState.Detonated)) != (GasBit | (byte)MatterState.Detonated)) continue;
+                    grains++;
+                    if (_size[i] == 0 && _mass[i] > _info[_mx[i]].Mass * (_dim == 2 ? 0.3f : 0.1f) && Velocity(i).LengthSquared() > 100f * 100f && InTheOpen(i)) _spreading.Add(i);
+                }
+            }
+            int around = _dim == 2 ? 2 : 6;
+            if (_spreading.Count == 0 || grains >= GasGrains || _capacity - _count + _free.Count < around * _spreading.Count) return;
+            // The angle between a grain and the next, and how far out of its way a part has to go to fill it.
+            float between = _dim == 2 ? 2 * (float)Math.PI / grains : (float)Math.Sqrt(4 * Math.PI / grains);
+            float slant = _dim == 2 ? Math.Min(0.35f, 0.33f * between) : Math.Min(0.55f, 0.55f * between);
+            foreach (int i in _spreading) Spread(i, around, slant);
+            _listDirty = true;
+        }
+
+        private bool InTheOpen(int i)
+        {
+            int first = i * _maxContacts;
+            for (int s = 0; s < _contactCount[i]; s++)
+                if (Alive(_contacts[first + s]) && (_state[_contacts[first + s]] & GasBit) == 0) return false;
+            return true;
+        }
+
+        private void Spread(int i, int around, float slant)
+        {
+            int local = _mx[i];
+            float share = 1f / (around + 1), mass = _mass[i] * share, gas = _node[i].Gas * share, t = _node[i].T;
+            Vector3 p = Position(i), v = Velocity(i), way = Vector3.Normalize(v);
+            // Turning the parts aside takes energy, which the gas has to have.
+            float aside = Math.Min(slant * v.Length(), (float)Math.Sqrt(gas / mass));
+            gas -= 0.5f * mass * aside * aside * around * share;
+            Vector3 a = _dim == 2 ? new Vector3(-way.Y, way.X, 0) : Vector3.Normalize(Vector3.Cross(way, Math.Abs(way.Y) < 0.8f ? Vector3.UnitY : Vector3.UnitX));
+            Vector3 b = _dim == 2 ? Vector3.Zero : Vector3.Cross(way, a);
+            float turn = (_uid[i] & 15) * 0.41f;
+            for (int k = 0; k < around; k++)
+            {
+                double angle = _dim == 2 ? k * Math.PI : turn + k * 2 * Math.PI / around;
+                Vector3 side = a * (float)Math.Cos(angle) + b * (float)Math.Sin(angle);
+                int j = Allocate(local, p + side * (0.3f * _h), v + side * aside, _body[i], false);
+                // It was here already.
+                float added = _info[local].Mass;
+                _ledger.MassAdded -= added;
+                _ledger.MomentumAdded.Add(-(double)added * _node[j].VX, -(double)added * _node[j].VY, -(double)added * _node[j].VZ);
+                _detTime[j] = _detTime[i];
+                _age[j] = _age[i];
+                Lighten(j, mass, gas, t);
+                SetState(j, _state[i]);
+                _gasCount++;
+            }
+            Lighten(i, mass, gas, t);
+        }
+
+        private void Lighten(int i, float mass, float gas, float t)
+        {
+            _mass[i] = mass;
+            _invMass[i] = 1f / mass;
+            _heatCapacity[i] = _info[_mx[i]].HeatCapacity * mass / _info[_mx[i]].Mass;
+            _node[i].Gas = _next[i].Gas = gas;
+            _node[i].T = _next[i].T = t;
         }
     }
 }

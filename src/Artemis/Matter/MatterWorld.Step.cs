@@ -38,6 +38,9 @@ namespace Artemis.Matter
         private float _gasSpeed;
         private int _sleepSteps;
         private const float SleepSpeed = 0.03f;
+        private const float FreeWay = 2f;
+        // What a wall gives back of the blast that meets it: it is gas, not lumps of explosive that stop there.
+        private const float BlastReflection = 0.9f;
 
         /// <summary>The largest stable substep for the current state, seconds.</summary>
         public float StableTimeStep
@@ -80,8 +83,7 @@ namespace Artemis.Matter
                 float dt = StableTimeStep;
                 if (dt > left) dt = (float)left;
                 LastStepOnGpu = false;
-                Step(dt);
-                done += dt;
+                done += Step(dt);
             }
             return (float)done;
         }
@@ -91,11 +93,14 @@ namespace Artemis.Matter
         private const int ParticlesPerThread = 1000;
         private int Helpers => _awakeCount / ParticlesPerThread - 1;
 
-        private void Step(float dt)
+        // Returns the time it took: less than asked for when something goes off in it.
+        private float Step(float dt)
         {
             _dt = dt;
             _sleepSteps = (int)Math.Min(4000, Math.Max(400, 0.2f / (0.3f * _h / _c)));
             ProcessDetonations();
+            // The gas just born is much faster than what the step was chosen for.
+            _dt = dt = Math.Min(dt, StableTimeStep);
             if (_flows.Length > 0 && (_steps & 63) == 0) WakeFlows();
             if ((_steps & 15) == 0) SlowPass(dt * 16);
 
@@ -130,6 +135,7 @@ namespace Artemis.Matter
             ApplyQueued();
             StepJoints(dt);
             if ((_steps & 31) == 0) RestBodies();
+            return dt;
         }
 
         private void ApplyQueued()
@@ -268,7 +274,9 @@ namespace Artemis.Matter
             float wake2 = 4 * SleepSpeed * SleepSpeed, sleep2 = SleepSpeed * SleepSpeed;
             float quietAcceleration = 2f * gLength + 0.02f * SleepSpeed * invDt;
             float thermal = MathF.Min(dt * Settings.ThermalRateScale, 0.04f / _maxDiffusion);
-            float maxDv = MathF.Max(_c, _maxSpeed) * 0.5f;
+            // Fresh gas is about to go as fast as its energy takes it, and the time step already allows for that:
+            // held back to the speed of what still lies there, a charge lost energy and pushed to one side.
+            float maxDv = MathF.Max(_c, _gasCount > 0 ? MathF.Max(_maxSpeed, _gasSpeed) : _maxSpeed) * 0.5f;
             float moved2 = SkinFactor * h * 0.5f;
             moved2 *= moved2;
             var bmin = Settings.BoundsMin;
@@ -460,6 +468,8 @@ namespace Artemis.Matter
                     dx0 += (double)mass * dvx * (s - 1); dy0 += (double)mass * dvy * (s - 1); dz0 += (double)mass * dvz * (s - 1);
                     dvx *= s; dvy *= s; dvz *= s;
                 }
+                // The work above is that of the speed before the step; the gas pays for the rest of it too.
+                if (isGas && (st & (byte)MatterState.Detonated) != 0) gasDelta -= 0.5f * mass * (dvx * dvx + dvy * dvy + dvz * dvz);
                 float vx = a.VX + dvx + g.X * dt, vy = a.VY + dvy + g.Y * dt, vz = a.VZ + dvz + g.Z * dt;
                 gx += mass * g.X * dt; gy += mass * g.Y * dt; gz += mass * g.Z * dt;
 
@@ -480,7 +490,8 @@ namespace Artemis.Matter
                     }
                     float speed = MathF.Sqrt(wx * wx + wy * wy + wz * wz);
                     float rate = 0.25f * air * face * face * exposed * invMass * speed;
-                    if (isGas) rate += speed / (60f * h);
+                    // The gas of a charge goes its first metres nearly unhindered: there is too little air there to stop it.
+                    if (isGas) rate += speed / (60f * h) * ((st & (byte)MatterState.Detonated) != 0 && _dim == 3 ? MathF.Min(1f, speed * _age[i] / FreeWay) : 1f);
                     rate = rate * boost + grip;
                     float lose = rate * dt / (1f + rate * dt);
                     dx0 -= (double)mass * wx * lose; dy0 -= (double)mass * wy * lose; dz0 -= (double)mass * wz * lose;
@@ -499,14 +510,15 @@ namespace Artemis.Matter
                 float ox = vx, oy = vy, oz = vz;
                 float margin = sized && size[i] > 0 ? 0.5f * size[i] : half;
                 bool outside = false;
-                if (ny < bmin.Y + margin) Boundary((solid & MatterBounds.MinY) != 0, bmin.Y, bmin.Y + margin, 1f, ref ny, ref vy, ref vx, ref vz, mu, mi, a.VY, ref outside);
-                else if (ny > bmax.Y - margin) Boundary((solid & MatterBounds.MaxY) != 0, bmax.Y, bmax.Y - margin, -1f, ref ny, ref vy, ref vx, ref vz, mu, mi, a.VY, ref outside);
-                if (nx < bmin.X + margin) Boundary((solid & MatterBounds.MinX) != 0, bmin.X, bmin.X + margin, 1f, ref nx, ref vx, ref vy, ref vz, mu, mi, a.VX, ref outside);
-                else if (nx > bmax.X - margin) Boundary((solid & MatterBounds.MaxX) != 0, bmax.X, bmax.X - margin, -1f, ref nx, ref vx, ref vy, ref vz, mu, mi, a.VX, ref outside);
+                int wall = (st & (GasBit | (byte)MatterState.Detonated)) == (GasBit | (byte)MatterState.Detonated) ? -1 : mi;
+                if (ny < bmin.Y + margin) Boundary((solid & MatterBounds.MinY) != 0, bmin.Y, bmin.Y + margin, 1f, ref ny, ref vy, ref vx, ref vz, mu, wall, a.VY, ref outside);
+                else if (ny > bmax.Y - margin) Boundary((solid & MatterBounds.MaxY) != 0, bmax.Y, bmax.Y - margin, -1f, ref ny, ref vy, ref vx, ref vz, mu, wall, a.VY, ref outside);
+                if (nx < bmin.X + margin) Boundary((solid & MatterBounds.MinX) != 0, bmin.X, bmin.X + margin, 1f, ref nx, ref vx, ref vy, ref vz, mu, wall, a.VX, ref outside);
+                else if (nx > bmax.X - margin) Boundary((solid & MatterBounds.MaxX) != 0, bmax.X, bmax.X - margin, -1f, ref nx, ref vx, ref vy, ref vz, mu, wall, a.VX, ref outside);
                 if (_dim == 3)
                 {
-                    if (nz < bmin.Z + margin) Boundary((solid & MatterBounds.MinZ) != 0, bmin.Z, bmin.Z + margin, 1f, ref nz, ref vz, ref vx, ref vy, mu, mi, a.VZ, ref outside);
-                    else if (nz > bmax.Z - margin) Boundary((solid & MatterBounds.MaxZ) != 0, bmax.Z, bmax.Z - margin, -1f, ref nz, ref vz, ref vx, ref vy, mu, mi, a.VZ, ref outside);
+                    if (nz < bmin.Z + margin) Boundary((solid & MatterBounds.MinZ) != 0, bmin.Z, bmin.Z + margin, 1f, ref nz, ref vz, ref vx, ref vy, mu, wall, a.VZ, ref outside);
+                    else if (nz > bmax.Z - margin) Boundary((solid & MatterBounds.MaxZ) != 0, bmax.Z, bmax.Z - margin, -1f, ref nz, ref vz, ref vx, ref vy, mu, wall, a.VZ, ref outside);
                 }
                 else
                 {
@@ -681,9 +693,10 @@ namespace Artemis.Matter
             if (into >= 0) return;
             // Only a particle that arrived fast bounces. Force pressing it into the wall
             // during this substep must not: a squeezed particle would hop for ever.
-            float bounce = arrival * sign < -0.5f ? _info[material].Restitution : 0f;
+            float bounce = arrival * sign < -0.5f ? material < 0 ? BlastReflection : _info[material].Restitution : 0f;
             float impulse = -into * (1 + bounce);
             vn = -into * bounce * sign;
+            if (material < 0) return;
             float slide = MathF.Sqrt(t1 * t1 + t2 * t2);
             if (slide > 0)
             {

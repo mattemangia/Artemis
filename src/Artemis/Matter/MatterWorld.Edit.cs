@@ -387,25 +387,37 @@ namespace Artemis.Matter
             if (material == null) throw new ArgumentNullException(nameof(material));
             int local = Use(material);
             for (int i = 0; i < _count; i++)
-            {
-                if (!Within(i, center, radius) || (_state[i] & GasBit) != 0) continue;
-                Wake(i);
-                MaterialInfo m = _info[local];
-                float change = m.Mass - _mass[i];
-                if (change > 0) _ledger.MassAdded += change; else _ledger.MassErased -= change;
-                _ledger.ImpulseUser.Add((double)change * _node[i].VX, (double)change * _node[i].VY, (double)change * _node[i].VZ);
-                _mx[i] = (ushort)local;
-                _mat[i] = (ushort)_used[local];
-                _mass[i] = m.Mass;
-                _invMass[i] = 1f / m.Mass;
-                _heatCapacity[i] = m.HeatCapacity;
-                byte state = (byte)(_state[i] & ~(byte)(MatterState.Liquid | MatterState.Burning | MatterState.Burnt));
-                if (m.Liquid) state |= LiquidBit;
-                if (!m.Bonded) Unbond(i);
-                SetState(i, state);
-                Soften(i);
-            }
+                if (Within(i, center, radius)) Paint(i, local);
             _listDirty = true;
+        }
+
+        /// <summary>Changes the material of one particle (its bonds stay as they are).</summary>
+        public void Paint(int index, MatterMaterial material)
+        {
+            if (material == null) throw new ArgumentNullException(nameof(material));
+            if ((uint)index >= (uint)_count || !Alive(index)) return;
+            Paint(index, Use(material));
+            _listDirty = true;
+        }
+
+        private void Paint(int i, int local)
+        {
+            if ((_state[i] & GasBit) != 0) return;
+            Wake(i);
+            MaterialInfo m = _info[local];
+            float change = m.Mass - _mass[i];
+            if (change > 0) _ledger.MassAdded += change; else _ledger.MassErased -= change;
+            _ledger.ImpulseUser.Add((double)change * _node[i].VX, (double)change * _node[i].VY, (double)change * _node[i].VZ);
+            _mx[i] = (ushort)local;
+            _mat[i] = (ushort)_used[local];
+            _mass[i] = m.Mass;
+            _invMass[i] = 1f / m.Mass;
+            _heatCapacity[i] = m.HeatCapacity;
+            byte state = (byte)(_state[i] & ~(byte)(MatterState.Liquid | MatterState.Burning | MatterState.Burnt));
+            if (m.Liquid) state |= LiquidBit;
+            if (!m.Bonded) Unbond(i);
+            SetState(i, state);
+            Soften(i);
         }
     }
 }

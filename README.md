@@ -984,7 +984,7 @@ ReadOnlySpan<float> x = world.X;       // also Y, Z, VX.., Temperature, Damage, 
 * Liquids are soft contact spheres: they flow and float solids. A denser liquid resting on a lighter one overturns because touching particles trade places, a stand-in for eddies too small to resolve, not a fluid-dynamic instability.
 * **Structures are far softer than real ones**, because stiffness is capped by `SoundSpeedLimit`: sag under gravity grows with the square of the ratio. At 300 m/s a three-storey house of thin brick posts and pine floors with a concrete roof collapses under its own weight; it stands at about 900. Cost per simulated second grows in proportion; `MatterWorldSettings.SuggestSoundSpeedLimit(height, thinnestMember, span)` gives a starting value.
 * Struck glass gives shards and much dust round the hit; a free-standing pane can keep large pieces away from it, and a short drop of a thin pane may leave it whole.
-* Ballistic perforation, detonation and blast behaviour are **not validated by tests**.
+* The gas of a charge of few particles is split in the open into finer jets until they cover every direction; tests check that it reaches what stands around it and that mass, momentum and energy balance. Nothing compares ballistic perforation or blast loads with **measured values**: close to a charge the impulse is lower than in reality.
 * There is no rigid-body fast path: intact bodies cost as much as broken ones while awake.
 
 ### Benchmarks
