@@ -41,20 +41,39 @@ namespace Artemis.Destruction
         public (int X, int Y, int Z) CellOf(Vector3D p)
         {
             int cx = (int)Math.Floor(p.X / _size), cy = (int)Math.Floor(p.Y / _size), cz = _flat ? 0 : (int)Math.Floor(p.Z / _size);
+            // The seed of the point's own cube first: most cubes farther off cannot hold a nearer one.
             var best = (cx, cy, cz);
-            double nearest = double.MaxValue;
-            // The seed of the point's own cube can be farther than those two cubes away.
+            double nearest = To(Seed(cx, cy, cz));
             int deep = _flat ? 0 : 2;
             for (int z = cz - deep; z <= cz + deep; z++)
+            {
+                double az = _flat ? 0 : Off(p.Z, z);
                 for (int y = cy - 2; y <= cy + 2; y++)
+                {
+                    double ay = az + Off(p.Y, y);
+                    if (ay >= nearest) continue;
                     for (int x = cx - 2; x <= cx + 2; x++)
                     {
-                        var s = Seed(x, y, z);
-                        double dx = s.X - p.X, dy = s.Y - p.Y, dz = _flat ? 0 : s.Z - p.Z;
-                        double d = dx * dx + dy * dy + dz * dz;
+                        if (ay + Off(p.X, x) >= nearest || x == cx && y == cy && z == cz) continue;
+                        double d = To(Seed(x, y, z));
                         if (d < nearest) (nearest, best) = (d, (x, y, z));
                     }
+                }
+            }
             return best;
+
+            double To(Vector3D s)
+            {
+                double dx = s.X - p.X, dy = s.Y - p.Y, dz = _flat ? 0 : s.Z - p.Z;
+                return dx * dx + dy * dy + dz * dz;
+            }
+
+            // Square of how far the seeds of a row of cubes are at least.
+            double Off(double at, int k)
+            {
+                double away = Math.Max((k + 0.1) * _size - at, at - (k + 0.9) * _size);
+                return away > 0 ? away * away : 0;
+            }
         }
 
         private static uint Mix(uint h)

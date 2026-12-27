@@ -123,4 +123,84 @@ public class MatterGlassTests
         Assert.True(blocks.Blocks >= 1.5f * grains.Blocks, $"{blocks} against {grains}");
         Assert.True(blocks.Loose < 0.7f * grains.Loose, $"{blocks} against {grains}");
     }
+
+    // The connected groups of a body, as indices.
+    private static List<List<int>> Pieces(MatterWorld w, IReadOnlySet<int> uids, float h)
+    {
+        var mine = Enumerable.Range(0, w.Count).Where(i => uids.Contains(w.Uid[i]) && (w.State[i] & (byte)MatterState.Alive) != 0).ToArray();
+        var grid = mine.GroupBy(i => Cell(i)).ToDictionary(g => g.Key, g => g.ToList());
+        (int, int, int) Cell(int i) => ((int)MathF.Floor(w.X[i] / (2 * h)), (int)MathF.Floor(w.Y[i] / (2 * h)), (int)MathF.Floor(w.Z[i] / (2 * h)));
+        var seen = new HashSet<int>();
+        var pieces = new List<List<int>>();
+        foreach (int seed in mine)
+        {
+            if (!seen.Add(seed)) continue;
+            var piece = new List<int> { seed };
+            for (int k = 0; k < piece.Count; k++)
+            {
+                var (x, y, z) = Cell(piece[k]);
+                for (int n = 0; n < 27; n++)
+                    if (grid.TryGetValue((x + n % 3 - 1, y + n / 3 % 3 - 1, z + n / 9 - 1), out var near))
+                        foreach (int j in near)
+                            if (w.AreBonded(piece[k], j) && seen.Add(j)) piece.Add(j);
+            }
+            pieces.Add(piece);
+        }
+        return pieces;
+    }
+
+    private static (MatterWorld World, List<List<int>> Pieces) Blast(int dim, string material, Vector3 size, float energy)
+    {
+        float h = dim == 2 ? 0.05f : 0.09f;
+        var w = new MatterWorld(new MatterWorldSettings { Dimensions = dim, Spacing = h, SoundSpeedLimit = dim == 2 ? 250 : 200, Capacity = 20000, Threads = 1 });
+        int body = w.AddBody(new BoxShape(size.X, size.Y, dim == 3 ? size.Z : 0), MatterMaterials.ById(material), new Vector3(0, 6, 0), Quaternion.Identity, Vector3.Zero);
+        var uids = Enumerable.Range(0, w.Count).Where(i => w.Body[i] == body).Select(i => w.Uid[i]).ToHashSet();
+        w.ApplyExplosion(new Vector3(-size.X / 2 - 0.15f, 6 - 0.2f * size.Y, 0), energy, 1.2f);
+        Run(w, 0.25f);
+        return (w, Pieces(w, uids, h));
+    }
+
+    /// <summary>What a blast leaves of a wall is crumbs, lumps and large blocks at once, not pieces all of a size.</summary>
+    [Theory]
+    [InlineData(2, "concrete")]
+    [InlineData(2, "limestone")]
+    [InlineData(2, "brick")]
+    [InlineData(2, "pine")]
+    [InlineData(3, "concrete")]
+    public void ABlastedWall_LeavesPiecesOfEverySize(int dim, string material)
+    {
+        var (w, pieces) = Blast(dim, material, new Vector3(2.4f, 2.4f, 0.4f), dim == 2 ? 150_000 : 500_000);
+        using var _ = w;
+        int Between(int low, int high) => pieces.Count(p => p.Count >= low && p.Count <= high);
+        string found = $"{Between(1, 1)} single, {Between(2, 4)} of 2-4, {Between(5, 14)} of 5-14, {Between(15, 49)} of 15-49, {Between(50, 1 << 30)} larger";
+        Assert.True(Between(2, 4) >= 3 && Between(5, 14) >= 3 && Between(15, 49) >= 2 && Between(50, 1 << 30) >= 1, found);
+        Assert.True(Between(1, 1) < 0.55f * pieces.Count, "mostly crumbs of one size: " + found);
+    }
+
+    /// <summary>Wood comes apart along the grain: its pieces are longer than they are wide.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void ABlastedPlank_Splinters(int dim)
+    {
+        var (w, pieces) = Blast(dim, "oak", new Vector3(2.4f, dim == 2 ? 0.4f : 0.5f, 0.4f), dim == 2 ? 150_000 : 300_000);
+        using var _ = w;
+        var some = pieces.Where(p => p.Count is >= 4 and < 60).ToList();
+        float along = 0, across = 0;
+        foreach (var p in some)
+        {
+            // The two main widths of the piece, however it has turned.
+            var c = new Vector3(p.Average(i => w.X[i]), p.Average(i => w.Y[i]), p.Average(i => w.Z[i]));
+            float xx = 0, yy = 0, xy = 0;
+            foreach (int i in p)
+            {
+                float x = w.X[i] - c.X, y = w.Y[i] - c.Y;
+                xx += x * x; yy += y * y; xy += x * y;
+            }
+            float mean = (xx + yy) / 2, apart = MathF.Sqrt((xx - yy) * (xx - yy) / 4 + xy * xy);
+            along += MathF.Sqrt(mean + apart);
+            across += MathF.Sqrt(MathF.Max(0, mean - apart));
+        }
+        Assert.True(some.Count >= 3 && along > 1.8f * across, $"{some.Count} splinters of {pieces.Count}, {along / MathF.Max(across, 1e-6f):F2} times as long as wide");
+    }
 }

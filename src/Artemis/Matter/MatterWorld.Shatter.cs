@@ -9,32 +9,95 @@ namespace Artemis.Matter
     // Cutting only removes bonds: momentum is untouched and the energy stored in them is lost.
     public sealed partial class MatterWorld
     {
-        // How much stronger a block is than the joints around it, which have the strength of the material.
-        private const float BlockInside = 1.7f;
+        // Stone and concrete come apart in blocks with flat faces, not grain by grain, and never in blocks all of a
+        // size: large ones where the load is small, lumps and crumbs of those where it is great, and here and there a
+        // block without flaws that comes through whole. The pieces are there from the start as Voronoi cells of three
+        // sizes, one over the other, and a crack finds its way along their joints. The joints of the largest have the
+        // strength of the material; those inside them are stronger, each by what its block is worth.
+        // Wood does the same in splinters: blocks drawn out along the grain, which runs the long way of a plank. Its
+        // largest are as long as they are wide, so that a beam still snaps across at the strength it has.
+        private static readonly float[] BlockSizes = { 2.1f, 1f, 0.5f };
+        private static readonly float[] BlockInside = { 1.4f, 2.4f, 5f };
+        private static readonly float[] BlockWorth = { 1f, 1f, 1.25f, 1.6f, 1f, 2.2f, 1.25f, 3f };
+        private static readonly float[] SplinterInside = { 1.2f, 1.8f, 3f };
+        private static readonly float[] SplinterWorth = { 1f, 1f, 1.1f, 1.2f, 1f, 1.3f, 1.1f, 1.4f };
+        private static readonly float[] SplinterLength = { 1f, 2.5f, 4f };   // against the width
+        private const float SmallestBlock = 1.9f;    // spacings
+        private const float SplinterWidth = 0.1f;    // m
 
-        // Stone and concrete come apart in blocks with flat faces, not grain by grain. The blocks are
-        // there from the start as Voronoi cells, and a crack finds its way along their joints.
         private void DivideIntoBlocks(List<int> particles, int[] keep, List<System.Numerics.Vector3> points)
         {
             if (particles.Count == 0) return;
-            Dictionary<int, (int, int, int)>? cells = null;
-            Destruction.VoronoiField? field = null;
+            const int levels = 3;
+            Dictionary<int, int>? places = null;
+            var cells = new List<(int, int, int)>();
+            var fields = new Destruction.VoronoiField[levels];
             float size = 0;
+            HashSet<(int, int, int)>? wood = null;
+            float step = 1.5f * _h;
+            (int, int, int) Box(System.Numerics.Vector3 q) =>
+                ((int)Math.Floor(q.X / step), (int)Math.Floor(q.Y / step), _dim == 2 ? 0 : (int)Math.Floor(q.Z / step));
             for (int n = 0; n < keep.Length; n++)
             {
                 int i = keep[n];
-                if (i < 0 || !(_info[_mx[i]].Block > 0)) continue;
-                float wanted = Math.Max(_info[_mx[i]].Block, 3.2f * _h);
-                if (field == null || wanted != size) field = new Destruction.VoronoiField(size = wanted, _uid[particles[0]], _dim == 2);
-                (cells ??= new Dictionary<int, (int, int, int)>())[i] = field.CellOf(new Core.Vector3D(points[n].X, points[n].Y, points[n].Z));
+                if (i < 0) continue;
+                bool splinters = _info[_mx[i]].Splinters;
+                if (!splinters && !(_info[_mx[i]].Block > 0)) continue;
+                float wanted = splinters ? Math.Max(SplinterWidth, 2.4f * _h) : Math.Max(_info[_mx[i]].Block, 3.2f * _h);
+                if (wanted != size)
+                {
+                    size = wanted;
+                    for (int k = 0; k < levels; k++)
+                        fields[k] = new Destruction.VoronoiField(Math.Max(BlockSizes[k] * size, SmallestBlock * _h), _uid[particles[0]] + 7919 * k, _dim == 2);
+                }
+                (places ??= new Dictionary<int, int>())[i] = cells.Count;
+                var at = points[n];
+                int grain = -1;
+                if (splinters)
+                {
+                    if (wood == null)
+                    {
+                        wood = new HashSet<(int, int, int)>();
+                        for (int m = 0; m < keep.Length; m++)
+                            if (keep[m] >= 0 && _info[_mx[keep[m]]].Splinters) wood.Add(Box(points[m]));
+                    }
+                    int Run(System.Numerics.Vector3 way)
+                    {
+                        int run = 0;
+                        for (int sign = -1; sign <= 1; sign += 2)
+                            for (int k = 1; k <= 6 && wood.Contains(Box(at + way * (sign * k * step))); k++) run++;
+                        return run;
+                    }
+                    int x = Run(System.Numerics.Vector3.UnitX), y = Run(System.Numerics.Vector3.UnitY),
+                        z = _dim == 2 ? 0 : Run(System.Numerics.Vector3.UnitZ);
+                    grain = x >= y && x >= z ? 0 : y >= z ? 1 : 2;
+                }
+                for (int k = 0; k < levels; k++)
+                {
+                    var p = new Core.Vector3D(at.X, at.Y, at.Z);
+                    if (grain == 0) p.X /= SplinterLength[k];
+                    else if (grain == 1) p.Y /= SplinterLength[k];
+                    else if (grain == 2) p.Z /= SplinterLength[k];
+                    cells.Add(fields[k].CellOf(p));
+                }
             }
-            if (cells == null) return;
-            foreach (var (i, cell) in cells)
+            if (places == null) return;
+            foreach (var (i, own) in places)
+            {
+                bool wooden = _info[_mx[i]].Splinters;
+                float[] inside = wooden ? SplinterInside : BlockInside, worths = wooden ? SplinterWorth : BlockWorth;
                 for (int s = 0; s < _nBonds[i]; s++)
                 {
                     ref Bond bond = ref _bonds[i * _slots + s];
-                    if (_mx[bond.J] == _mx[i] && cells.TryGetValue(bond.J, out var other) && cell == other) bond.Strength *= BlockInside;
+                    if (_mx[bond.J] != _mx[i] || !places.TryGetValue(bond.J, out int other)) continue;
+                    int shared = 0;
+                    while (shared < levels && cells[own + shared] == cells[other + shared]) shared++;
+                    if (shared == 0) continue;
+                    var (x, y, z) = cells[own + shared - 1];
+                    uint worth = unchecked(((uint)x * 73856093u ^ (uint)y * 19349663u ^ (uint)z * 83492791u) * 2654435761u) >> 29;
+                    bond.Strength *= inside[shared - 1] * worths[worth];
                 }
+            }
         }
 
         private readonly List<int> _shatter = new List<int>();

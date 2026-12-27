@@ -58,7 +58,8 @@ namespace Artemis.Matter
 
         /// <summary>
         /// Mean size in metres of the blocks that stone, concrete and the like break into, 0 for none. The blocks
-        /// are Voronoi cells: cracks run between them more easily than through them. Never smaller than a few spacings.
+        /// are Voronoi cells: cracks run between them more easily than through them. Cells twice and half this size lie
+        /// over them, so that what is left is of every size. Never smaller than about two spacings.
         /// </summary>
         public float BlockSize { get; set; }
         /// <summary>
