@@ -43,7 +43,7 @@ namespace Artemis.Matter
             const int levels = 3;
             Dictionary<int, int>? places = null;
             var cells = new List<(int, int, int)>();
-            var ways = new List<(System.Numerics.Vector3 At, System.Numerics.Vector3 Grain, int Member)>();
+            var ways = new List<(System.Numerics.Vector3 At, System.Numerics.Vector3 Grain, int Member, bool Framed)>();
             var fields = new Destruction.VoronoiField[levels];
             float size = 0;
             HashSet<(int, int, int)>? wood = null;
@@ -67,7 +67,8 @@ namespace Artemis.Matter
                 var at = points[n];
                 var grain = System.Numerics.Vector3.Zero;
                 int member = 0;
-                if (splinters && timber != null) (member, grain) = timber.TimberAt(at);
+                bool framed = false;
+                if (splinters && timber != null) (member, grain, framed) = timber.TimberAt(at);
                 if (splinters && !(grain.LengthSquared() > 0.25f))
                 {
                     if (wood == null)
@@ -87,7 +88,7 @@ namespace Artemis.Matter
                         z = _dim == 2 ? 0 : Run(System.Numerics.Vector3.UnitZ);
                     grain = x >= y && x >= z ? System.Numerics.Vector3.UnitX : y >= z ? System.Numerics.Vector3.UnitY : System.Numerics.Vector3.UnitZ;
                 }
-                ways.Add((at, grain, member));
+                ways.Add((at, grain, member, framed));
                 for (int k = 0; k < levels; k++)
                 {
                     var p = at - grain * (System.Numerics.Vector3.Dot(at, grain) * (1f - 1f / SplinterLength[k]));
@@ -106,11 +107,11 @@ namespace Artemis.Matter
                     int shared = 0;
                     if (wooden)
                     {
-                        var (at, grain, member) = ways[own / levels];
-                        var (there, turned, next) = ways[other / levels];
+                        var (at, grain, member, framed) = ways[own / levels];
+                        var (there, turned, next, joined) = ways[other / levels];
                         if (member != next)
                         {
-                            bond.Strength *= Nailed;
+                            if (!framed || !joined) bond.Strength *= Nailed;
                             continue;
                         }
                         // The bonds askew to the grain carry the load along it too, and hold as they are.

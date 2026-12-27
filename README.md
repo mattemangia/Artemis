@@ -1329,7 +1329,7 @@ foreach (var cell in VoronoiFracturer.Fracture(wall, seeds))
 
 `VoronoiField` is the endless version: seeds on a jittered grid, and `CellOf(point)` names the cell of any point. The particle solver lays three of them over each other for `MatterMaterial.BlockSize`, so that stone and concrete break into large blocks, lumps and chips at once, and stretches them along the grain so that wood splits into splinters.
 
-The grain follows the longest side of the shape. A shape made of several boards implements `ITimberShape`: `TimberAt(point)` returns the number of the board there and the direction of its grain. Bonds between two boards are only as strong as nails, and a crack goes round the toughest splinters rather than through them.
+The grain follows the longest side of the shape. A shape made of several boards implements `ITimberShape`: `TimberAt(point)` returns the number of the board there, the direction of its grain and whether it is a framed beam. Bonds between two boards are only as strong as nails, those between two framed beams hold like the wood itself, and a crack goes round the toughest splinters rather than through them.
 
 Pass `stretch` to `Fracture` and `SpreadSeeds` for splinters: `new Vector3D(0.15, 1, 1)` makes the pieces long on X. Only `+ - * /` and square roots are used, so equal seeds give equal bits on every machine.
 

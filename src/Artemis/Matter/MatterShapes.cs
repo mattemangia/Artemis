@@ -37,9 +37,10 @@ namespace Artemis.Matter
     {
         /// <summary>
         /// The board or beam a local point belongs to, any number of its own, and the direction of its grain
-        /// (zero: the long way of the wood around it). Between two of them the wood is only nailed.
+        /// (zero: the long way of the wood around it). Where two of them meet the wood is only nailed, unless both are
+        /// <c>Framed</c>: beams joined by a carpenter hold like the wood itself.
         /// </summary>
-        (int Member, Vector3 Grain) TimberAt(Vector3 local);
+        (int Member, Vector3 Grain, bool Framed) TimberAt(Vector3 local);
     }
 
     /// <summary>Axis aligned box given by its full size.</summary>

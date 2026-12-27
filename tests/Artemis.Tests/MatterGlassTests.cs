@@ -205,22 +205,23 @@ public class MatterGlassTests
     }
 
     // Two boards one on the other, nailed; the grain as it is told.
-    private sealed class Boards(Vector3 size, Vector3 grain) : ITimberShape
+    private sealed class Boards(Vector3 size, Vector3 grain, bool framed) : ITimberShape
     {
         public Vector3 HalfExtents => size / 2;
         public bool Contains(Vector3 p) => MathF.Abs(p.X) <= size.X / 2 && MathF.Abs(p.Y) <= size.Y / 2 && MathF.Abs(p.Z) <= size.Z / 2;
-        public (int Member, Vector3 Grain) TimberAt(Vector3 p) => (p.Y > 0 ? 1 : 0, grain);
+        public (int Member, Vector3 Grain, bool Framed) TimberAt(Vector3 p) => (p.Y > 0 ? 1 : 0, grain, framed);
     }
 
     /// <summary>Wood holds along its grain, whichever way that runs, less across it, and least where it is only nailed.</summary>
     [Theory]
-    [InlineData(1, 0, 0)]
-    [InlineData(0, 0, 1)]
-    public void WoodIsWeakAcrossTheGrainAndAtTheNails(float x, float y, float z)
+    [InlineData(1, 0, 0, false)]
+    [InlineData(0, 0, 1, false)]
+    [InlineData(1, 0, 0, true)]
+    public void WoodIsWeakAcrossTheGrainAndAtTheNails(float x, float y, float z, bool framed)
     {
         var grain = new Vector3(x, y, z);
         using var w = new MatterWorld(new MatterWorldSettings { Dimensions = 3, Spacing = 0.05f, SoundSpeedLimit = 200, Threads = 2 });
-        w.AddBody(new Boards(new Vector3(1.2f, 0.5f, 1.2f), grain), MatterMaterials.ById("pine"), new Vector3(0, 1, 0), Quaternion.Identity, Vector3.Zero);
+        w.AddBody(new Boards(new Vector3(1.2f, 0.5f, 1.2f), grain, framed), MatterMaterials.ById("pine"), new Vector3(0, 1, 0), Quaternion.Identity, Vector3.Zero);
         var sums = new (double Sum, int Count)[3];
         foreach (var (i, j, strength) in w.BondStrengths())
         {
@@ -232,5 +233,9 @@ public class MatterGlassTests
         double[] mean = sums.Select(s => s.Sum / s.Count).ToArray();
         Assert.All(sums, s => Assert.True(s.Count > 50));
         Assert.True(mean[0] > 1.25 * mean[1] && mean[1] > 1.5 * mean[2], string.Join(" ", mean.Select(m => m.ToString("F2"))));
+        // Two beams that a carpenter joined have the strength of the material, two boards that of their nails; every
+        // bond is born a little off the mean.
+        double joint = framed ? 1 : 0.6;
+        Assert.InRange(mean[2], 0.98 * joint, 1.02 * joint);
     }
 }
