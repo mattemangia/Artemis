@@ -201,6 +201,10 @@ namespace Artemis.Compute
                 _probed = true;
                 _devices = new List<OpenCLDeviceInfo>();
 
+                // Not even asked for: the question alone loads Apple's driver and opens the graphics card.
+                if (Refusal != null)
+                    return;
+
                 try
                 {
                     if (clGetPlatformIDs(0, null, out uint platformCount) != Success || platformCount == 0)

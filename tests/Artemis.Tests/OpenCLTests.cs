@@ -82,7 +82,10 @@ public class OpenCLTests
     {
         bool mac = OperatingSystem.IsMacOS();
         Assert.Equal(mac, OpenCL.Refusal != null);
-        if (mac) Assert.Null(OpenCL.SelectDevice(allowCpu: true));
+        if (!mac) return;
+        Assert.Null(OpenCL.SelectDevice(allowCpu: true));
+        Assert.False(OpenCL.IsAvailable);
+        Assert.Empty(OpenCL.Devices);
     }
 
     // Apple's clEnqueueFillBuffer filled with garbage: counters, hash tables and impulses started wrong.
