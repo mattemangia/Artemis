@@ -40,6 +40,12 @@ namespace Artemis.Matter
 
         private float _spawnClearance = 0.7f;
 
+        /// <summary>
+        /// Bodies that lie in another plane than the one being added: its particles may be made over theirs.
+        /// The caller must then let the two pass through each other with <see cref="SetCollision"/>.
+        /// </summary>
+        public IReadOnlySet<int>? SpawnThrough { get; set; }
+
         /// <summary>Number of body ids handed out.</summary>
         public int BodyCount => _bodies.Count;
 
@@ -315,7 +321,8 @@ namespace Artemis.Matter
                     {
                         long key = Key(cx + dx, cy + dy, cz + dz);
                         for (int j = _head[Hash(cx + dx, cy + dy, cz + dz)]; j >= 0; j = _gridNext[j])
-                            if (_cell[j] == key && (_state[j] & GasBit) == 0 && Vector3.DistanceSquared(Position(j), p) < radius * radius)
+                            if (_cell[j] == key && (_state[j] & GasBit) == 0 && Vector3.DistanceSquared(Position(j), p) < radius * radius
+                                && (SpawnThrough == null || !SpawnThrough.Contains(_body[j])))
                                 return true;
                     }
             return false;

@@ -293,6 +293,27 @@ namespace Artemis.Matter
                 if (_body[i] == id && Alive(i)) Kick(i, Velocity(i) + dv);
         }
 
+        /// <summary>Changes the angular velocity of a body about its centre of mass (rad/s), leaving its momentum as it is.</summary>
+        public void Spin(int id, Vector3 change)
+        {
+            if (!ValidBody(id) || !Finite(change)) return;
+            if (_dim == 2) change = new Vector3(0, 0, change.Z);
+            double mass = 0, x = 0, y = 0, z = 0;
+            foreach (int i in _bodies[id].Particles)
+                if (_body[i] == id && Alive(i) && (_state[i] & (byte)MatterState.Fixed) == 0)
+                {
+                    Vector3 p = Position(i);
+                    mass += _mass[i];
+                    x += (double)_mass[i] * p.X;
+                    y += (double)_mass[i] * p.Y;
+                    z += (double)_mass[i] * p.Z;
+                }
+            if (!(mass > 0)) return;
+            var centre = new Vector3((float)(x / mass), (float)(y / mass), (float)(z / mass));
+            foreach (int i in _bodies[id].Particles)
+                if (_body[i] == id && Alive(i)) Kick(i, Velocity(i) + Vector3.Cross(change, Position(i) - centre));
+        }
+
         /// <summary>Changes the material of the particles within a radius (bonds keep their geometry).</summary>
         public void Paint(Vector3 center, float radius, MatterMaterial material)
         {

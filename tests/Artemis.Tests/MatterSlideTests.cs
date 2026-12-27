@@ -111,4 +111,67 @@ public class MatterSlideTests
         Assert.Equal(w.GetBodyStats(gun).CenterOfMass, copy.GetBodyStats(gun).CenterOfMass);
         Assert.Equal(Joint(w, slide).Travel, Joint(copy, slide).Travel);
     }
+
+    private static MatterWorld Empty(int dim) => new(new MatterWorldSettings
+    {
+        Dimensions = dim, Spacing = 0.06f, SoundSpeedLimit = 200, Capacity = 20000, AirDensity = 0, Gravity = Vector3.Zero,
+        BoundsMin = new Vector3(-20, -20, -20), BoundsMax = new Vector3(20, 20, 20),
+    });
+
+    private static BoxShape Block(int dim, float width, float height) => new(width, height, dim == 3 ? 0.3f : 0);
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void APushGoesToTheWholeBodyAndASpinLeavesItsMomentumAlone(int dim)
+    {
+        using var w = Empty(dim);
+        int bar = w.AddBody(Block(dim, 1.2f, 0.3f), MatterMaterials.ById("steel_mild"), Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+        int other = w.AddBody(Block(dim, 0.6f, 0.6f), MatterMaterials.ById("steel_mild"), new Vector3(0, 3, 0), Quaternion.Identity, Vector3.Zero);
+        float mass = w.GetBodyStats(bar).Mass;
+        w.Push(bar, new Vector3(3 * mass, 0, 0));
+        w.Spin(bar, new Vector3(0, 0, 2));
+        var now = w.GetBodyStats(bar);
+        Assert.InRange(now.MeanVelocity.X, 2.99f, 3.01f);
+        Assert.InRange(now.MeanVelocity.Y, -0.01f, 0.01f);
+        for (int i = 0; i < w.Count; i++)
+        {
+            if (w.Body[i] == other) { Assert.Equal(0, w.VX[i]); Assert.Equal(0, w.VY[i]); continue; }
+            Vector3 arm = new Vector3(w.X[i], w.Y[i], w.Z[i]) - now.CenterOfMass;
+            Assert.InRange(w.VX[i] - (3 - 2 * arm.Y), -0.02f, 0.02f);
+            Assert.InRange(w.VY[i] - 2 * arm.X, -0.02f, 0.02f);
+        }
+        // It keeps turning as one piece.
+        Run(w, 0.3f);
+        Assert.InRange(w.GetBodyStats(bar).CenterOfMass.X, 0.85f, 0.95f);
+        Assert.Equal(0, w.GetBodyStats(bar).Damage);
+        // Nothing to change: no body, or a change that is no number.
+        w.Spin(99, Vector3.UnitZ);
+        w.Spin(bar, new Vector3(0, 0, float.NaN));
+        Assert.InRange(w.GetBodyStats(bar).MeanVelocity.X, 2.95f, 3.05f);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void ABodyIsMadeWholeOverTheOnesItMayPassThrough(int dim)
+    {
+        MatterMaterial steel = MatterMaterials.ById("steel_mild"), oak = MatterMaterials.ById("oak");
+        using var w = Empty(dim);
+        int whole = w.AddBody(Block(dim, 1.2f, 0.3f), oak, new Vector3(0, 5, 0), Quaternion.Identity, Vector3.Zero);
+        int plate = w.AddBody(Block(dim, 0.6f, 0.6f), steel, Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+        int cut = w.AddBody(Block(dim, 1.2f, 0.3f), oak, Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+        Assert.True(cut < 0 || w.GetBodyStats(cut).Count < w.GetBodyStats(whole).Count);
+        if (cut >= 0) w.RemoveBody(cut);
+        w.SpawnThrough = new HashSet<int> { plate };
+        int behind = w.AddBody(Block(dim, 1.2f, 0.3f), oak, Vector3.Zero, Quaternion.Identity, Vector3.Zero);
+        w.SpawnThrough = null;
+        w.SetCollision(plate, behind, false);
+        Assert.Equal(w.GetBodyStats(whole).Count, w.GetBodyStats(behind).Count);
+        // They lie in each other without a push between them.
+        Run(w, 0.2f);
+        Assert.InRange(w.GetBodyStats(behind).CenterOfMass.Length(), 0, 0.01f);
+        Assert.InRange(w.GetBodyStats(plate).CenterOfMass.Length(), 0, 0.01f);
+        Assert.Equal(0, w.GetBodyStats(behind).Damage);
+    }
 }
