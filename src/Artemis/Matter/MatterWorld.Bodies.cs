@@ -44,7 +44,11 @@ namespace Artemis.Matter
         /// Bodies that lie in another plane than the one being added: its particles may be made over theirs.
         /// The caller must then let the two pass through each other with <see cref="SetCollision"/>.
         /// </summary>
+#if NETSTANDARD2_1
+        public ISet<int>? SpawnThrough { get; set; } // .NET Standard 2.1 has no IReadOnlySet
+#else
         public IReadOnlySet<int>? SpawnThrough { get; set; }
+#endif
 
         /// <summary>Number of body ids handed out.</summary>
         public int BodyCount => _bodies.Count;
