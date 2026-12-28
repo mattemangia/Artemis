@@ -205,6 +205,69 @@ public class MatterEditTests
         Assert.True(Spread() > 2 * before, $"{before} -> {Spread()}");
         Assert.All(w.X.ToArray(), v => Assert.True(float.IsFinite(v)));
     }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void HeldMatterNeitherFallsNorDetonatesUntilLetGo(int dim)
+    {
+        using var w = World(dim, gravity: true);
+        int held = Box(w, "tnt", new Vector3(0, 1.5f, 0)), charge = Box(w, "tnt", new Vector3(0.6f, 1.5f, 0));
+        var at = w.GetBodyStats(held).CenterOfMass;
+        w.SetHeld(held, true);
+        Assert.True(w.IsHeld(held));
+        Assert.False(w.IsHeld(charge));
+        w.Detonate(charge);
+        w.Detonate(held);
+        Run(w, 0.02f);
+        Assert.True(Gas(w, charge) > 0);
+        Assert.Equal(0, Gas(w, held));
+        Assert.True(Vector3.Distance(at, w.GetBodyStats(held).CenterOfMass) < 1e-4f);
+        w.SetHeld(held, false);
+        Assert.False(w.IsHeld(held));
+        Run(w, 0.1f);
+        Assert.True(w.GetBodyStats(held).Count == 0 || w.GetBodyStats(held).CenterOfMass.Y < at.Y - 0.02f || Gas(w, held) > 0);
+        w.Detonate(held);
+        Run(w, 0.002f);
+        Assert.True(Gas(w, held) > 0);
+    }
+
+    [Fact]
+    public void LetGo_AnchoredMatterStaysAnchoredAndTheRestIsFree()
+    {
+        using var w = World(gravity: true);
+        int beam = Box(w, "steel_mild", new Vector3(0, 2, 0)), free = Box(w, "steel_mild", new Vector3(2, 2, 0)), later = Box(w, "steel_mild", new Vector3(4, 2, 0));
+        w.SetAnchored(beam, true);
+        foreach (int b in new[] { beam, free, later }) w.SetHeld(b, true);
+        // Anchored while it is held: nothing moves, and it stays put afterwards.
+        w.SetAnchored(later, true);
+        var stream = new MemoryStream();
+        w.WriteState(stream);
+        using var read = World(gravity: true);
+        read.ReadState(new MemoryStream(stream.ToArray()));
+        foreach (var world in new[] { w, read })
+        {
+            Run(world, 0.2f);
+            foreach (int b in new[] { beam, free, later })
+            {
+                Assert.True(world.IsHeld(b));
+                Assert.Equal(2, world.GetBodyStats(b).CenterOfMass.Y, 3);
+                world.SetHeld(b, false);
+            }
+            Run(world, 0.3f);
+            Assert.Equal(2, world.GetBodyStats(beam).CenterOfMass.Y, 3);
+            Assert.Equal(2, world.GetBodyStats(later).CenterOfMass.Y, 3);
+            Assert.True(world.GetBodyStats(free).CenterOfMass.Y < 1.8f);
+        }
+    }
+
+    private static int Gas(MatterWorld w, int body)
+    {
+        int n = 0;
+        for (int i = 0; i < w.Count; i++)
+            if (w.Body[i] == body && (w.State[i] & (byte)MatterState.Gas) != 0) n++;
+        return n;
+    }
 }
 
 public class MatterTransformAndGlassTests

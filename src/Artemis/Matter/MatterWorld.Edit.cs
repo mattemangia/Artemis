@@ -257,6 +257,12 @@ namespace Artemis.Matter
 
         private void Anchor(int i, bool anchored)
         {
+            if (Held(i))
+            {
+                // It stays where it is: only what it goes back to when let go changes.
+                _detTime[i] = anchored ? HeldFixed : HeldFree;
+                return;
+            }
             bool now = (_state[i] & (byte)MatterState.Fixed) != 0;
             if (now == anchored) return;
             if (anchored)
@@ -270,6 +276,49 @@ namespace Artemis.Matter
                 SetState(i, (byte)(_state[i] & ~(byte)(MatterState.Fixed | MatterState.Sleeping)));
                 _fresh.Add(i);
             }
+        }
+
+        // Kept in place of the time a particle detonates at: matter that is held never starts to.
+        private const float HeldFree = -float.MaxValue, HeldFixed = -0.5f * float.MaxValue;
+
+        private bool Held(int i) => _detTime[i] == HeldFree || _detTime[i] == HeldFixed;
+
+        /// <summary>
+        /// Holds a body where it is, or lets it go. Held matter does not move and does not detonate, whatever
+        /// strikes, heats or blows on it; it can still be broken. Let go, each particle is as free or as
+        /// anchored as it was, at rest. Gas and what is already detonating are not held.
+        /// </summary>
+        public void SetHeld(int id, bool held)
+        {
+            if (!ValidBody(id)) return;
+            foreach (int i in _bodies[id].Particles)
+            {
+                if (_body[i] != id || !Alive(i) || Held(i) == held) continue;
+                bool gas = (_state[i] & GasBit) != 0;
+                if (held)
+                {
+                    if (gas || _detTime[i] != float.MaxValue) continue;
+                    bool anchored = (_state[i] & (byte)MatterState.Fixed) != 0;
+                    Anchor(i, true);
+                    _detTime[i] = anchored ? HeldFixed : HeldFree;
+                }
+                else
+                {
+                    bool free = _detTime[i] == HeldFree;
+                    _detTime[i] = float.MaxValue;
+                    if (free && !gas) Anchor(i, false);
+                }
+                Dirty(i);
+            }
+        }
+
+        /// <summary>Whether a body is held, see <see cref="SetHeld"/>.</summary>
+        public bool IsHeld(int id)
+        {
+            if (!ValidBody(id)) return false;
+            foreach (int i in _bodies[id].Particles)
+                if (_body[i] == id && Alive(i) && (_state[i] & GasBit) == 0) return Held(i);
+            return false;
         }
 
         /// <summary>Gives every free particle of a body the same velocity.</summary>
