@@ -56,6 +56,7 @@ namespace Artemis.Collision
             switch (body.ShapeType)
             {
                 case CollisionShapeType.Sphere:
+                case CollisionShapeType.Capsule:
                     return body.Radius;
                 case CollisionShapeType.Box:
                     var h = body.HalfExtents;
@@ -86,7 +87,8 @@ namespace Artemis.Collision
                 var other = bodies[index];
                 if (ReferenceEquals(other, body) || !other.IsActive || other is not RigidBody otherRb)
                     continue;
-                if (otherRb.ShapeType != CollisionShapeType.Sphere && otherRb.ShapeType != CollisionShapeType.Box)
+                if (otherRb.ShapeType != CollisionShapeType.Sphere && otherRb.ShapeType != CollisionShapeType.Box &&
+                    otherRb.ShapeType != CollisionShapeType.Capsule)
                     continue;
 
                 var otherVelocity = other.BodyType == BodyType.Static || other.IsSleeping

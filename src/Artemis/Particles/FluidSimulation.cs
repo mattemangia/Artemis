@@ -109,6 +109,16 @@ namespace Artemis.Particles
         public double GasConstant { get; set; } = 2000.0;
 
         /// <summary>
+        /// How much of a negative pressure counts. A particle with fewer neighbours than the rest density
+        /// asks for gets a pressure below zero, which pulls its neighbours in: that is the state equation of
+        /// the textbooks (the default, one), and in a full tank it is what keeps the fluid together. A thin
+        /// jet or a spray, where most particles have almost no neighbours at all, is all negative pressure,
+        /// and the particles tear each other apart — the tensile instability. Zero clamps the pressure at
+        /// zero, so a sparse fluid simply falls and only pushes when it piles up.
+        /// </summary>
+        public double NegativePressureScale { get; set; } = 1.0;
+
+        /// <summary>
         /// Gets or sets the viscosity coefficient.
         /// </summary>
         public double Viscosity { get; set; } = 0.001;
@@ -405,6 +415,35 @@ namespace Artemis.Particles
         }
 
         /// <summary>
+        /// Removes one particle; the last one takes its place, so the arrays stay packed.
+        /// Indices above <paramref name="index"/> shift: when removing several, walk backwards.
+        /// </summary>
+        public void RemoveParticle(int index)
+        {
+            lock (_countLock)
+            {
+                if (index < 0 || index >= _count) return;
+                int last = _count - 1;
+                if (index != last)
+                {
+                    _posX[index] = _posX[last]; _posY[index] = _posY[last]; _posZ[index] = _posZ[last];
+                    _velX[index] = _velX[last]; _velY[index] = _velY[last]; _velZ[index] = _velZ[last];
+                    _forceX[index] = _forceX[last]; _forceY[index] = _forceY[last]; _forceZ[index] = _forceZ[last];
+                    _density[index] = _density[last];
+                    _pressure[index] = _pressure[last];
+                    _flags[index] = _flags[last];
+                }
+                _count = last;
+            }
+        }
+
+        /// <summary>Position of one particle, without building a list.</summary>
+        public Vector3D PositionOf(int index) => new(_posX[index], _posY[index], _posZ[index]);
+
+        /// <summary>Velocity of one particle, without building a list.</summary>
+        public Vector3D VelocityOf(int index) => new(_velX[index], _velY[index], _velZ[index]);
+
+        /// <summary>
         /// Clears all particles.
         /// </summary>
         public void Clear()
@@ -489,6 +528,7 @@ namespace Artemis.Particles
             float poly6Coeff = (float)(315.0 / (64.0 * Math.PI * Math.Pow(h, 9)));
             float restDensity = (float)RestDensity;
             float gasConstant = (float)GasConstant;
+            float negativeScale = (float)Math.Clamp(NegativePressureScale, 0.0, 1.0);
             float particleMass = (float)ParticleMass;
 
             Parallel.For(0, _count, i =>
@@ -531,7 +571,8 @@ namespace Artemis.Particles
                 }
 
                 _density[i] = density;
-                _pressure[i] = gasConstant * (density - restDensity);
+                float pressure = gasConstant * (density - restDensity);
+                _pressure[i] = pressure < 0 ? pressure * negativeScale : pressure;
             });
         }
 

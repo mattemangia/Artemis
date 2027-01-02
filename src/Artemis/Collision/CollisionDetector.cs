@@ -8,7 +8,7 @@ namespace Artemis.Collision
     /// <summary>
     /// Provides collision detection algorithms for various shape pairs.
     /// </summary>
-    public static class CollisionDetector
+    public static partial class CollisionDetector
     {
         #region Main Detection Method
 
@@ -38,6 +38,11 @@ namespace Artemis.Collision
                 (CollisionShapeType.Sphere, CollisionShapeType.Box) => SphereBox(bodyA, bodyB),
                 (CollisionShapeType.Box, CollisionShapeType.Sphere) => SphereBox(bodyB, bodyA).Swapped(),
                 (CollisionShapeType.Box, CollisionShapeType.Box) => BoxBox(bodyA, bodyB),
+                (CollisionShapeType.Capsule, CollisionShapeType.Box) => CapsuleBox(bodyA, bodyB),
+                (CollisionShapeType.Box, CollisionShapeType.Capsule) => CapsuleBox(bodyB, bodyA).Swapped(),
+                (CollisionShapeType.Capsule, CollisionShapeType.Sphere) => CapsuleSphere(bodyA, bodyB),
+                (CollisionShapeType.Sphere, CollisionShapeType.Capsule) => CapsuleSphere(bodyB, bodyA).Swapped(),
+                (CollisionShapeType.Capsule, CollisionShapeType.Capsule) => CapsuleCapsule(bodyA, bodyB),
                 _ => CollisionInfo.NoCollision
             };
         }
@@ -107,7 +112,7 @@ namespace Artemis.Collision
             if (inside)
             {
                 // Sphere center is inside box, find nearest face
-                var distances = new double[]
+                Span<double> distances = stackalloc double[]
                 {
                     box.HalfExtents.X - Math.Abs(localCenter.X),
                     box.HalfExtents.Y - Math.Abs(localCenter.Y),
@@ -541,6 +546,9 @@ namespace Artemis.Collision
                         double dy = Math.Max(0, Math.Abs(local.Y) - h.Y);
                         double dz = Math.Max(0, Math.Abs(local.Z) - h.Z);
                         return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+
+                    case CollisionShapeType.Capsule:
+                        return Math.Max(0, (point - ClosestPointOnAxis(rb, point)).Magnitude - rb.Radius);
                 }
             }
 
@@ -583,6 +591,10 @@ namespace Artemis.Collision
 
                 case CollisionShapeType.Box:
                     return RaycastBox(origin, direction, body, maxDistance,
+                        out hitDistance, out hitPoint, out hitNormal);
+
+                case CollisionShapeType.Capsule:
+                    return RaycastCapsule(origin, direction, body, maxDistance,
                         out hitDistance, out hitPoint, out hitNormal);
 
                 default:

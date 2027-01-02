@@ -22,6 +22,7 @@ namespace Artemis.Simulation
         private readonly List<IPhysicsBody> _bodies;
         private readonly HashSet<IPhysicsBody> _bodySet = new();
         private readonly List<IForce> _globalForces;
+        private IForce[] _forceBuffer = Array.Empty<IForce>();
         private readonly List<ParticleSystem> _particleSystems;
         private readonly List<CollisionInfo> _collisions;
         private double _accumulator;
@@ -441,35 +442,47 @@ namespace Artemis.Simulation
 
         private void IntegrateVelocities(IPhysicsBody[] bodies, double dt)
         {
+            // The forces are copied into a buffer that is kept from step to step.
+            int count = _globalForces.Count;
+            if (_forceBuffer.Length != count)
+                _forceBuffer = count > 0 ? new IForce[count] : Array.Empty<IForce>();
+            _globalForces.CopyTo(_forceBuffer);
+
+            // The lambda of the parallel path lives in its own method: a closure in
+            // this one would be allocated on every step, parallel or not.
+            if (bodies.Length >= ParallelThreshold)
+                IntegrateVelocitiesParallel(bodies, dt);
+            else
+                foreach (var body in bodies) IntegrateVelocity(body, Gravity, _forceBuffer, dt);
+        }
+
+        private void IntegrateVelocitiesParallel(IPhysicsBody[] bodies, double dt)
+        {
             var gravity = Gravity;
-            var forces = _globalForces.Count > 0 ? _globalForces.ToArray() : Array.Empty<IForce>();
+            var forces = _forceBuffer;
+            Parallel.ForEach(bodies, body => IntegrateVelocity(body, gravity, forces, dt));
+        }
 
-            void Process(IPhysicsBody body)
+        private static void IntegrateVelocity(IPhysicsBody body, Vector3D gravity, IForce[] forces, double dt)
+        {
+            if (!body.IsActive)
+                return;
+
+            if (body.BodyType == BodyType.Dynamic && !body.IsSleeping)
             {
-                if (!body.IsActive)
-                    return;
+                body.ApplyForce(gravity * body.Mass);
 
-                if (body.BodyType == BodyType.Dynamic && !body.IsSleeping)
+                foreach (var force in forces)
                 {
-                    body.ApplyForce(gravity * body.Mass);
-
-                    foreach (var force in forces)
-                    {
-                        if (force.Enabled)
-                            body.ApplyForce(force.Calculate(body.Position, body.Velocity, body.Mass));
-                    }
+                    if (force.Enabled)
+                        body.ApplyForce(force.Calculate(body.Position, body.Velocity, body.Mass));
                 }
-
-                if (body is RigidBody rb)
-                    rb.IntegrateVelocity(dt);
-                else
-                    body.Integrate(dt);
             }
 
-            if (bodies.Length >= ParallelThreshold)
-                Parallel.ForEach(bodies, Process);
+            if (body is RigidBody rb)
+                rb.IntegrateVelocity(dt);
             else
-                foreach (var body in bodies) Process(body);
+                body.Integrate(dt);
         }
 
         private void IntegratePositions(IPhysicsBody[] bodies, double dt)
@@ -503,25 +516,7 @@ namespace Artemis.Simulation
 
             if (pairCount >= ParallelThreshold)
             {
-                // Results are written by pair index so the collision order (and with it
-                // the simulation) does not depend on thread scheduling.
-                if (_narrowPhaseResults.Length < pairCount)
-                    _narrowPhaseResults = new CollisionInfo[Math.Max(pairCount, _narrowPhaseResults.Length * 2)];
-
-                var results = _narrowPhaseResults;
-                var pairs = pairList;
-                Parallel.For(0, pairCount, p =>
-                {
-                    var (i, j) = pairs[p];
-                    results[p] = CollisionDetector.Detect(bodies[i], bodies[j]);
-                });
-
-                for (int p = 0; p < pairCount; p++)
-                {
-                    if (results[p].HasCollision)
-                        _collisions.Add(results[p]);
-                    results[p] = default;
-                }
+                NarrowPhaseParallel(bodies, pairCount);
             }
             else
             {
@@ -532,6 +527,29 @@ namespace Artemis.Simulation
                     if (collision.HasCollision)
                         _collisions.Add(collision);
                 }
+            }
+        }
+
+        private void NarrowPhaseParallel(IPhysicsBody[] bodies, int pairCount)
+        {
+            // Results are written by pair index so the collision order (and with it
+            // the simulation) does not depend on thread scheduling.
+            if (_narrowPhaseResults.Length < pairCount)
+                _narrowPhaseResults = new CollisionInfo[Math.Max(pairCount, _narrowPhaseResults.Length * 2)];
+
+            var results = _narrowPhaseResults;
+            var pairs = _grid.Pairs;
+            Parallel.For(0, pairCount, p =>
+            {
+                var (i, j) = pairs[p];
+                results[p] = CollisionDetector.Detect(bodies[i], bodies[j]);
+            });
+
+            for (int p = 0; p < pairCount; p++)
+            {
+                if (results[p].HasCollision)
+                    _collisions.Add(results[p]);
+                results[p] = default;
             }
         }
 

@@ -18,8 +18,13 @@ namespace Artemis.Simulation
     /// </summary>
     public sealed class BroadPhaseGrid
     {
-        private readonly Dictionary<long, List<int>> _spatialGrid = new();
-        private readonly Stack<List<int>> _cellListPool = new();
+        // The contents of the cells are chains through two shared arrays: a list per
+        // cell would have to grow again whenever a pooled one landed on a busier cell.
+        private readonly Dictionary<long, Cell> _spatialGrid = new();
+        private int[] _entryBody = new int[256];
+        private int[] _entryNext = new int[256];
+        private int[] _cellMembers = new int[64];
+        private int _entryCount;
         private readonly List<int> _largeBodies = new();
         private readonly List<IPhysicsBody> _sweepCandidates = new();
         private readonly List<(int A, int B)> _pairs = new();
@@ -28,6 +33,12 @@ namespace Artemis.Simulation
         private const double MaxCellsPerBody = 64;
         private const double CellCoordLimit = 1 << 20;
         private double _cellSize = 2.0;
+
+        private struct Cell
+        {
+            public int Head;
+            public int Tail;
+        }
 
         /// <summary>
         /// Edge length of the grid cells. Should be in the order of a typical body size.
@@ -82,11 +93,11 @@ namespace Artemis.Simulation
                 {
                     for (int cz = (int)minZ; cz <= (int)maxZ; cz++)
                     {
-                        if (!_spatialGrid.TryGetValue(GetCellKeyFromCoords(cx, cy, cz), out var list))
+                        if (!_spatialGrid.TryGetValue(GetCellKeyFromCoords(cx, cy, cz), out var cell))
                             continue;
 
-                        foreach (int index in list)
-                            _sweepCandidates.Add(bodies[index]);
+                        for (int e = cell.Head; e >= 0; e = _entryNext[e])
+                            _sweepCandidates.Add(bodies[_entryBody[e]]);
                     }
                 }
             }
@@ -100,12 +111,8 @@ namespace Artemis.Simulation
         /// </summary>
         public void Build(IReadOnlyList<IPhysicsBody> bodies)
         {
-            foreach (var list in _spatialGrid.Values)
-            {
-                list.Clear();
-                _cellListPool.Push(list);
-            }
             _spatialGrid.Clear();
+            _entryCount = 0;
             _largeBodies.Clear();
             _pairs.Clear();
 
@@ -155,13 +162,7 @@ namespace Artemis.Simulation
                     {
                         for (int cz = min.Item3; cz <= max.Item3; cz++)
                         {
-                            long key = GetCellKeyFromCoords(cx, cy, cz);
-                            if (!_spatialGrid.TryGetValue(key, out var list))
-                            {
-                                list = _cellListPool.Count > 0 ? _cellListPool.Pop() : new List<int>(8);
-                                _spatialGrid[key] = list;
-                            }
-                            list.Add(i);
+                            AddToCell(GetCellKeyFromCoords(cx, cy, cz), i);
                         }
                     }
                 }
@@ -171,18 +172,25 @@ namespace Artemis.Simulation
             // reported only from the first cell their cell ranges have in common.
             foreach (var cell in _spatialGrid)
             {
-                var indices = cell.Value;
-                if (indices.Count < 2)
+                if (cell.Value.Head == cell.Value.Tail)
                     continue;
 
                 long cellKey = cell.Key;
 
-                for (int a = 0; a < indices.Count; a++)
+                int members = 0;
+                for (int e = cell.Value.Head; e >= 0; e = _entryNext[e])
                 {
-                    int i = indices[a];
-                    for (int b = a + 1; b < indices.Count; b++)
+                    if (members == _cellMembers.Length)
+                        Array.Resize(ref _cellMembers, members * 2);
+                    _cellMembers[members++] = _entryBody[e];
+                }
+
+                for (int a = 0; a < members; a++)
+                {
+                    int i = _cellMembers[a];
+                    for (int b = a + 1; b < members; b++)
                     {
-                        int j = indices[b];
+                        int j = _cellMembers[b];
 
                         var minI = _cellMin[i];
                         var minJ = _cellMin[j];
@@ -214,6 +222,32 @@ namespace Artemis.Simulation
                     AddPairIfOverlapping(bodies, large, k);
                 }
             }
+        }
+
+        // Appends at the tail, so that a cell lists its bodies in index order.
+        private void AddToCell(long key, int body)
+        {
+            if (_entryCount == _entryBody.Length)
+            {
+                Array.Resize(ref _entryBody, _entryCount * 2);
+                Array.Resize(ref _entryNext, _entryCount * 2);
+            }
+
+            int entry = _entryCount++;
+            _entryBody[entry] = body;
+            _entryNext[entry] = -1;
+
+            if (_spatialGrid.TryGetValue(key, out var cell))
+            {
+                _entryNext[cell.Tail] = entry;
+                cell.Tail = entry;
+            }
+            else
+            {
+                cell.Head = cell.Tail = entry;
+            }
+
+            _spatialGrid[key] = cell;
         }
 
         private void AddPairIfOverlapping(IReadOnlyList<IPhysicsBody> bodies, int i, int j)

@@ -236,6 +236,13 @@ namespace Artemis.Bodies
         }
 
         /// <summary>
+        /// Half length of the straight segment of a capsule, whose axis is the local Y
+        /// axis: <see cref="HalfExtents"/>.Y is half the total height (caps included),
+        /// so the segment is what remains once <see cref="Radius"/> is taken off.
+        /// </summary>
+        public double CapsuleSegmentHalfLength => Math.Max(0, _halfExtents.Y - _radius);
+
+        /// <summary>
         /// Gets or sets the collision shape type.
         /// </summary>
         public CollisionShapeType ShapeType
@@ -547,6 +554,12 @@ namespace Artemis.Bodies
                     _boundingBox = new AABB(min, max);
                     break;
 
+                case CollisionShapeType.Capsule:
+                    var tip = _rotation * new Vector3D(0, CapsuleSegmentHalfLength, 0);
+                    var reach = new Vector3D(Math.Abs(tip.X) + Radius, Math.Abs(tip.Y) + Radius, Math.Abs(tip.Z) + Radius);
+                    _boundingBox = new AABB(_position - reach, _position + reach);
+                    break;
+
                 default:
                     _boundingBox = new AABB(_position - Vector3D.One, _position + Vector3D.One);
                     break;
@@ -577,6 +590,18 @@ namespace Artemis.Bodies
                     double boxIy = _mass * (HalfExtents.X * HalfExtents.X + HalfExtents.Z * HalfExtents.Z) / 3.0;
                     double boxIz = _mass * (HalfExtents.X * HalfExtents.X + HalfExtents.Y * HalfExtents.Y) / 3.0;
                     _inertiaTensor = Matrix3x3.Diagonal(boxIx, boxIy, boxIz);
+                    break;
+
+                case CollisionShapeType.Capsule:
+                    // Solid capsule: a cylinder plus two hemispheres, mass split by volume.
+                    double r = Radius, length = 2 * CapsuleSegmentHalfLength;
+                    double cylinder = r * r * length, caps = 4.0 / 3.0 * r * r * r;
+                    double share = cylinder + caps > 0 ? _mass / (cylinder + caps) : 0;
+                    double mc = cylinder * share, ms = caps * share;
+                    double along = mc * r * r / 2 + ms * 0.4 * r * r;
+                    double across = mc * (length * length / 12 + r * r / 4) +
+                                    ms * (0.4 * r * r + length * length / 4 + 0.375 * length * r);
+                    _inertiaTensor = Matrix3x3.Diagonal(across, along, across);
                     break;
 
                 default:
@@ -655,6 +680,27 @@ namespace Artemis.Bodies
             {
                 ShapeType = CollisionShapeType.Box,
                 HalfExtents = halfExtents,
+                Material = material ?? new PhysicsMaterial()
+            };
+            body.UpdateBoundingBox();
+            return body;
+        }
+
+        /// <summary>
+        /// Creates a capsule standing along its local Y axis.
+        /// </summary>
+        /// <param name="position">Centre of the capsule.</param>
+        /// <param name="radius">Radius of the caps and of the cylindrical part.</param>
+        /// <param name="halfHeight">Half the total height, caps included (at least the radius).</param>
+        /// <param name="mass">Mass in kg.</param>
+        /// <param name="material">Surface material.</param>
+        public static RigidBody CreateCapsule(Vector3D position, double radius, double halfHeight, double mass, PhysicsMaterial? material = null)
+        {
+            var body = new RigidBody(position, mass)
+            {
+                ShapeType = CollisionShapeType.Capsule,
+                Radius = radius,
+                HalfExtents = new Vector3D(radius, Math.Max(radius, halfHeight), radius),
                 Material = material ?? new PhysicsMaterial()
             };
             body.UpdateBoundingBox();

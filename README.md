@@ -832,6 +832,18 @@ fluid.Viscosity = 0.001;        // Dynamic viscosity
 fluid.SurfaceTension = 0.0728;  // Water surface tension
 fluid.SmoothingRadius = 1.5;    // Interaction distance
 
+// A thin jet or a spray is made of particles with almost no neighbours, so the state
+// equation gives them a large negative pressure and they tear each other apart (the
+// tensile instability). Clamp it at zero and a sparse fluid simply falls, pushing only
+// where it piles up. One (the default) is the textbook equation, right for a full tank.
+fluid.NegativePressureScale = 0.0;
+
+// Add or remove single particles (index-based, swap-removed)
+int i = fluid.AddParticle(position, velocity);
+var where = fluid.PositionOf(i);
+var speed = fluid.VelocityOf(i);
+fluid.RemoveParticle(i);
+
 // Add fluid particles
 fluid.AddParticles(
     count: 10000,
